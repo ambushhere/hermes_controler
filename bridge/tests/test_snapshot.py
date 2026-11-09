@@ -1,0 +1,67 @@
+import glob
+import json
+from pathlib import Path
+
+import pytest
+
+from hermes_desk.snapshot import Ctx, FeedItem, Snapshot, clean, from_dict
+
+SAMPLES = sorted(glob.glob(str(Path(__file__).parents[2] / "protocol" / "samples" / "*.json")))
+
+
+def test_clean_multiline_and_emoji():
+    assert clean("git\nlog  -5 🚀", 28) == "git log -5 ?"
+
+
+def test_clean_truncates_with_ellipsis():
+    assert clean("x" * 40, 28) == "x" * 27 + "…"
+
+
+def test_clean_keeps_cyrillic_and_punctuation():
+    assert clean("«Привет» — №5…", 28) == "«Привет» — №5…"
+
+
+def test_clean_handles_none_and_non_string():
+    assert clean(None, 10) == ""
+    assert clean(12345, 10) == "12345"
+
+
+def test_to_line_limits_and_size():
+    s = Snapshot("working", Ctx(114000, 200000, 57), "з" * 100,
+                 [FeedItem("ok", "terminal_tool_long", "a" * 99)] * 9, 4, 72, "т" * 999, "л" * 99)
+    line = s.to_line()
+    d = json.loads(line)
+    assert line.endswith(b"\n") and len(line) <= 2048
+    assert len(d["task"]) == 31 and len(d["feed"]) == 5
+    assert len(d["feed"][0]["tool"]) == 10 and len(d["feed"][0]["text"]) == 28
+    assert len(d["text"]) == 240 and len(d["last"]) == 30 and d["v"] == 1
+
+
+def test_to_line_keeps_last_five_feed_items():
+    feed = [FeedItem("ok", "t", str(i)) for i in range(9)]
+    d = json.loads(Snapshot("working", None, "", feed, 9, 0, "", "").to_line())
+    assert [f["text"] for f in d["feed"]] == ["4", "5", "6", "7", "8"]
+
+
+def test_ctx_none_serializes_null():
+    assert json.loads(Snapshot("idle", None, "", [], 0, 0, "", "").to_line())["ctx"] is None
+
+
+def test_ctx_pct_clamped():
+    d = json.loads(Snapshot("idle", Ctx(300, 200, 150), "", [], 0, 0, "", "").to_line())
+    assert d["ctx"]["pct"] == 100
+
+
+def test_unknown_state_rejected():
+    with pytest.raises(ValueError):
+        Snapshot("dancing", None, "", [], 0, 0, "", "").to_line()
+
+
+@pytest.mark.parametrize("path", SAMPLES, ids=lambda p: Path(p).stem)
+def test_samples_roundtrip(path):
+    original = json.load(open(path, encoding="utf-8"))
+    assert json.loads(from_dict(original).to_line()) == original
+
+
+def test_seven_samples_present():
+    assert len(SAMPLES) == 7

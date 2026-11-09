@@ -1,0 +1,18 @@
+[project]
+name = "hermes-desk"
+version = "0.1.0"
+requires-python = ">=3.11"
+dependencies = ["pyserial>=3.5", "websockets>=14"]
+
+[project.optional-dependencies]
+voice = ["vosk>=0.3.45", "sounddevice>=0.4"]
+dev = ["pytest>=8", "pytest-asyncio>=0.23"]
+
+[tool.setuptools.packages.find]
+include = ["hermes_desk*"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
