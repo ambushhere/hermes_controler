@@ -1,0 +1,15 @@
+{
+ "v": 1,
+ "state": "idle",
+ "ctx": {
+  "used": 84000,
+  "max": 200000,
+  "pct": 42
+ },
+ "task": "",
+ "feed": [],
+ "step": 0,
+ "elapsed": 0,
+ "text": "",
+ "last": "тесты прошли"
+}

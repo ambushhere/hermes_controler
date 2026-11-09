@@ -1,0 +1,36 @@
+{
+ "v": 1,
+ "state": "working",
+ "ctx": {
+  "used": 114000,
+  "max": 200000,
+  "pct": 57
+ },
+ "task": "найди, почему падает деплой",
+ "feed": [
+  {
+   "s": "ok",
+   "tool": "terminal",
+   "text": "git log -5"
+  },
+  {
+   "s": "ok",
+   "tool": "read_file",
+   "text": "deploy.yml"
+  },
+  {
+   "s": "ok",
+   "tool": "search",
+   "text": "\"healthcheck\""
+  },
+  {
+   "s": "run",
+   "tool": "terminal",
+   "text": "docker compose logs api"
+  }
+ ],
+ "step": 4,
+ "elapsed": 72,
+ "text": "",
+ "last": ""
+}

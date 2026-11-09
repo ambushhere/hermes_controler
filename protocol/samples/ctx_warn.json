@@ -1,0 +1,26 @@
+{
+ "v": 1,
+ "state": "working",
+ "ctx": {
+  "used": 176000,
+  "max": 200000,
+  "pct": 88
+ },
+ "task": "обнови документацию",
+ "feed": [
+  {
+   "s": "ok",
+   "tool": "read_file",
+   "text": "README.md"
+  },
+  {
+   "s": "run",
+   "tool": "write_file",
+   "text": "docs/setup.md"
+  }
+ ],
+ "step": 12,
+ "elapsed": 303,
+ "text": "",
+ "last": ""
+}
