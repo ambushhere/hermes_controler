@@ -137,3 +137,35 @@ def test_event_callback_error_does_not_kill_link():
     rig.port.incoming = b'{"v":1,"ev":"tap"}\n'
     rig.link.poll(0.1)
     assert rig.link.connected
+
+
+# ---- поиск порта (на Windows pyserial не заполняет product) ----------------------
+from types import SimpleNamespace
+
+from hermes_desk import link
+
+
+def info(**kw):
+    return SimpleNamespace(device=kw.get("device", "COM7"), product=kw.get("product"),
+                           description=kw.get("description", ""), vid=kw.get("vid"), pid=kw.get("pid"),
+                           serial_number=kw.get("serial"))
+
+
+def test_find_port_matches_vid_pid_and_serial_like_windows(monkeypatch):
+    monkeypatch.setattr(link.list_ports, "comports", lambda: [
+        info(device="COM1", description="Communications Port (COM1)"),
+        info(device="COM3", description="USB Serial Device (COM3)", vid=0x303A, pid=0x4001, serial="HD0001")])
+    assert link.find_port() == "COM3"
+
+
+def test_find_port_matches_product_string(monkeypatch):
+    monkeypatch.setattr(link.list_ports, "comports", lambda: [info(device="/dev/ttyACM0", product="Hermes Desk")])
+    assert link.find_port() == "/dev/ttyACM0"
+
+
+def test_find_port_ignores_other_devices(monkeypatch):
+    monkeypatch.setattr(link.list_ports, "comports", lambda: [
+        info(device="COM1", description="Communications Port (COM1)"),
+        info(device="COM4", description="USB Serial Device", vid=0x303A, pid=0x1001, serial="AA:BB:CC"),
+        info(device="COM5", description="USB Serial Device", vid=0x303A, pid=0x4001, serial="OTHER1")])
+    assert link.find_port() is None

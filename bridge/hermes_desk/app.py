@@ -87,6 +87,23 @@ class Bridge:
         return snap
 
 
+async def supervise(name: str, factory, sleep=asyncio.sleep) -> None:
+    """Запустить задачу и перезапускать после любой ошибки (пауза 2, 4, 8 ... 30 с), записывая её в лог.
+
+    Без этого одна неожиданная ошибка тихо завершала бы весь мост: под pythonw нет ни консоли, ни перезапуска."""
+    delay = 2
+    while True:
+        try:
+            await factory()
+            return
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001
+            log.exception("job %r crashed; restarting in %s s", name, delay)
+            await sleep(delay)
+            delay = min(delay * 2, 30)
+
+
 def _setup_logging(verbose: bool) -> None:
     from .install import data_dir
 
@@ -104,7 +121,7 @@ async def _run(args) -> None:
 
     bridge = Bridge(None)
     bridge.gateway = Gateway(bridge.on_gateway_event, bridge.on_gateway_status, on_session=bridge.on_session)
-    jobs = [bridge.gateway.run()]
+    jobs = [("gateway", bridge.gateway.run)]
 
     if args.print:
         async def printer():
@@ -116,7 +133,7 @@ async def _run(args) -> None:
                     sys.stdout.flush()
                     last = line
                 await asyncio.sleep(0.2)
-        jobs.append(printer())
+        jobs.append(("printer", printer))
     if args.simulate:
         from . import simulator
 
@@ -125,7 +142,7 @@ async def _run(args) -> None:
             "get_snapshot": bridge.snapshot,
             "on_event": lambda ev: loop.call_soon_threadsafe(bridge.on_device_event, ev)}).start()
     elif not args.print:
-        jobs.append(DeviceLink(bridge.snapshot, bridge.on_device_event).run())
+        jobs.append(("device", DeviceLink(bridge.snapshot, bridge.on_device_event).run))
 
     if not args.no_stop_phrase and not args.print:
         from .install import model_dir
@@ -134,12 +151,12 @@ async def _run(args) -> None:
         if model_dir().exists():
             try:
                 listener = StopListener.from_model(model_dir())
-                jobs.append(listener.run(bridge.on_stop_phrase, device_name=args.mic))
+                jobs.append(("stopword", lambda: listener.run(bridge.on_stop_phrase, device_name=args.mic)))
             except Exception as exc:  # noqa: BLE001 - без vosk мост работает, просто без стоп-фразы
                 log.warning("stop phrase disabled: %s", exc)
         else:
             log.warning("stop phrase model not installed (%s): run python -m hermes_desk.install", model_dir())
-    await asyncio.gather(*jobs)
+    await asyncio.gather(*(supervise(name, factory) for name, factory in jobs))
 
 
 def _replay(path: str, speed: float) -> None:
@@ -174,6 +191,9 @@ def main() -> None:
         asyncio.run(_run(args))
     except KeyboardInterrupt:
         pass
+    except Exception:  # noqa: BLE001 - под pythonw консоли нет: причина остановки должна попасть в лог
+        log.exception("bridge stopped by an unexpected error")
+        raise
 
 
 if __name__ == "__main__":

@@ -45,8 +45,13 @@ def choose_session(sessions: list[dict]) -> str | None:
     mine = [s for s in sessions if isinstance(s, dict) and s.get("id") and s.get("source") != "api_server"]
     if not mine:
         return None
-    best = max(mine, key=lambda s: (s.get("status") == "running", s.get("last_active") or 0))
+    best = max(mine, key=lambda s: (s.get("status") == "running", _activity(s)))
     return best["id"]
+
+
+def _activity(session: dict) -> float:
+    value = session.get("last_active")
+    return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else 0.0
 
 
 class Gateway:
@@ -60,6 +65,7 @@ class Gateway:
         self._sleep = sleep
         self._client = None
         self._status: bool | None = None
+        self._last_session: str | None = None
         self.session_id: str | None = None
 
     # --- управление ------------------------------------------------------------
@@ -87,6 +93,7 @@ class Gateway:
             try:
                 async with self._connect() as client:
                     self._client, self.session_id = client, None
+                    await self._poll(client)          # соединение считается здоровым после первого удачного обмена
                     attempt = 0
                     self._set_status(True)
                     await self._serve(client)
@@ -106,8 +113,7 @@ class Gateway:
             self.on_status(ok)
 
     async def _serve(self, client) -> None:
-        await self._poll(client)                      # сначала подключиться к сессии, потом читать события
-        tasks = [asyncio.create_task(self._pump(client)), asyncio.create_task(self._poll_forever(client))]
+        tasks =[asyncio.create_task(self._pump(client)), asyncio.create_task(self._poll_forever(client))]
         try:
             done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
             for task in done:
@@ -127,12 +133,14 @@ class Gateway:
         target = choose_session(listing.get("sessions") or [])
         if target is None or target == self.session_id:
             return
+        reattach = target == self._last_session           # вернулись к той же сессии после обрыва
         result = await client.rpc("session.resume", session_id=target)
-        self.session_id = target
+        self.session_id = self._last_session = target
         log.info("attached to session %s", target)
         self.on_session(target)
-        if isinstance(result, dict) and result.get("running"):
-            self.on_event("message.start", {})        # подключились посреди хода
+        running = bool(isinstance(result, dict) and result.get("running"))
+        if running or reattach:                           # пока связи не было, ход мог начаться или кончиться
+            self.on_event("bridge.sync", {"running": running})
 
     async def _pump(self, client) -> None:
         while True:

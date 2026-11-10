@@ -82,7 +82,7 @@ def test_usage_percent_computed_when_missing():
     assert r.snapshot(101).ctx == Ctx(50000, 200000, 25)
 
 
-def test_bad_usage_keeps_previous_ctx():
+def test_missing_usage_keeps_previous_ctx():
     r = started()
     r.apply("session.usage", {"usage": USAGE}, 101)
     r.apply("session.usage", {"usage": None}, 102)
@@ -217,3 +217,42 @@ def test_tool_turn_from_trace():
     assert seen_working and seen_run
     assert final.state == "idle" and all(f.s in ("ok", "err") for f in final.feed)
     assert final.ctx is not None and 0 < final.ctx.pct <= 100
+
+
+# ---- bridge.sync: шлюз сообщил, идёт ли ход, при подключении к сессии -----------------
+def test_sync_not_running_ends_stuck_turn():
+    r = started()
+    r.apply("tool.start", {"tool_id": "a", "name": "terminal", "preview": "ls"}, 101)
+    r.apply("bridge.sync", {"running": False}, 105)
+    s = r.snapshot(105)
+    assert s.state == "idle" and all(f.s != "run" for f in s.feed)
+
+
+def test_sync_running_while_idle_starts_turn():
+    r = Reducer()
+    r.apply("bridge.sync", {"running": True}, 50)
+    assert r.snapshot(50).state == "working"
+
+
+def test_sync_running_keeps_existing_turn_details():
+    r = started(100.0)
+    r.set_task("задание")
+    r.apply("tool.start", {"tool_id": "a", "name": "terminal", "preview": "ls"}, 101)
+    r.apply("bridge.sync", {"running": True}, 112)
+    s = r.snapshot(112)
+    assert s.state == "working" and s.step == 1 and len(s.feed) == 1 and s.elapsed == 12
+
+
+def test_sync_not_running_when_idle_is_noop():
+    r = Reducer()
+    r.apply("message.complete", {"text": "готово", "status": "complete"}, 1)
+    before = r.snapshot(2)
+    r.apply("bridge.sync", {"running": False}, 2)
+    assert r.snapshot(2) == before
+
+
+def test_usage_with_zero_max_after_a_value_goes_null():
+    r = started()
+    r.apply("session.usage", {"usage": USAGE}, 101)
+    r.apply("session.usage", {"usage": {"context_used": 5, "context_max": 0}}, 102)
+    assert r.snapshot(102).ctx is None

@@ -20,10 +20,24 @@ RETRY_S = 1.0
 BUFFER_MAX = 4096
 
 
+VID, PID, SERIAL = 0x303A, 0x4001, "HD0001"     # те же значения задаёт прошивка (sdkconfig.defaults)
+
+
+def _is_ours(info) -> bool:
+    # На Windows pyserial не заполняет product, а description - имя драйвера ("USB Serial Device"),
+    # поэтому надёжнее всего серийный номер из прошивки; VID/PID годятся, только если серийника нет.
+    if PRODUCT.lower() in f"{info.product or ''} {info.description or ''}".lower():
+        return True
+    serial_number = info.serial_number or ""
+    if serial_number:
+        return serial_number == SERIAL
+    return (info.vid, info.pid) == (VID, PID)
+
+
 def find_port() -> str | None:
-    """Имя порта, у которого USB-строка продукта — «Hermes Desk»."""
+    """Имя порта девайса Hermes Desk или None."""
     for info in list_ports.comports():
-        if PRODUCT.lower() in f"{info.product or ''} {info.description or ''}".lower():
+        if _is_ours(info):
             return info.device
     return None
 

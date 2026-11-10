@@ -2,7 +2,7 @@ import asyncio
 
 import serial
 
-from hermes_desk.app import Bridge
+from hermes_desk.app import Bridge, supervise
 from hermes_desk.link import DeviceLink
 
 
@@ -129,3 +129,36 @@ async def test_device_unplug_then_replug_keeps_running():
     link.poll(0.1)
     link.poll(1.5)
     assert len(ports) == 2 and b'"state":"working"' in ports[1].written[0]
+
+
+async def test_supervise_restarts_failed_job_and_logs(caplog):
+    calls, sleeps = [], []
+
+    async def job():
+        calls.append(1)
+        if len(calls) < 3:
+            raise RuntimeError("boom")
+        await asyncio.sleep(10)
+
+    async def fake_sleep(seconds):
+        sleeps.append(seconds)
+        await asyncio.sleep(0)
+
+    task = asyncio.create_task(supervise("device", job, sleep=fake_sleep))
+    for _ in range(60):
+        await asyncio.sleep(0)
+    task.cancel()
+    await asyncio.gather(task, return_exceptions=True)
+    assert len(calls) == 3 and sleeps[:2] == [2, 4]
+    assert "device" in caplog.text and "boom" in caplog.text
+
+
+async def test_supervise_lets_cancellation_through():
+    async def job():
+        await asyncio.sleep(10)
+
+    task = asyncio.create_task(supervise("x", job))
+    await asyncio.sleep(0)
+    task.cancel()
+    await asyncio.gather(task, return_exceptions=True)
+    assert task.cancelled()

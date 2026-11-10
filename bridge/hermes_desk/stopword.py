@@ -18,6 +18,24 @@ RATE = 16000
 COOLDOWN_S = 2.0
 
 
+_API_RANK = {"mme": 0, "windows directsound": 1, "windows wasapi": 2}   # MME сам пересчитывает частоту в 16 кГц
+
+
+def pick_input_device(devices, hostapis, name: str) -> int | None:
+    """Индекс входного устройства с именем, содержащим name. В Windows одно устройство видно
+    через несколько звуковых API; берётся первое по рангу, иначе sounddevice отказывается выбирать по имени."""
+    needle, best = name.lower(), None
+    for index, dev in enumerate(devices):
+        if dev.get("max_input_channels", 0) <= 0 or needle not in str(dev.get("name", "")).lower():
+            continue
+        api = dev.get("hostapi")
+        api_name = str(hostapis[api]["name"]).lower() if isinstance(api, int) and 0 <= api < len(hostapis) else ""
+        rank = _API_RANK.get(api_name, 3)
+        if best is None or rank < best[0]:
+            best = (rank, index)
+    return None if best is None else best[1]
+
+
 class StopListener:
     def __init__(self, recognizer, clock: Callable[[], float] = time.monotonic, phrase: str = PHRASE):
         self._rec = recognizer
@@ -44,6 +62,9 @@ class StopListener:
             heard = json.loads(self._rec.PartialResult()).get("partial", "")
         if self._phrase not in heard:
             return False
+        reset = getattr(self._rec, "Reset", None)       # иначе частичный результат держит фразу до паузы в речи
+        if callable(reset):
+            reset()
         now = self._clock()
         if self._last_hit is not None and now - self._last_hit < COOLDOWN_S:
             return False
@@ -55,24 +76,32 @@ class StopListener:
         import sounddevice as sd
 
         loop = asyncio.get_running_loop()
+        last_message = None
         while True:
             queue: asyncio.Queue[bytes] = asyncio.Queue(maxsize=50)
 
+            def put(chunk: bytes) -> None:
+                if not queue.full():                      # переполнение: кусок звука теряется без шума в логе
+                    queue.put_nowait(chunk)
+
             def callback(indata, frames, when, status):
-                try:
-                    loop.call_soon_threadsafe(queue.put_nowait, bytes(indata))
-                except Exception:  # noqa: BLE001 - очередь полна или цикл закрыт: кусок теряется
-                    pass
+                loop.call_soon_threadsafe(put, bytes(indata))
 
             try:
+                index = pick_input_device(list(sd.query_devices()), list(sd.query_hostapis()), device_name)
+                if index is None:
+                    raise LookupError(f"microphone {device_name!r} not found")
                 with sd.RawInputStream(samplerate=RATE, blocksize=RATE // 10, dtype="int16", channels=1,
-                                       device=device_name, callback=callback):
-                    log.info("stop phrase listener on %r", device_name)
+                                       device=index, callback=callback):
+                    log.info("stop phrase listener on %r (device %s)", device_name, index)
+                    last_message = None
                     while True:
                         if self.feed(await queue.get()):
                             on_stop()
             except asyncio.CancelledError:
                 raise
             except Exception as exc:  # noqa: BLE001 - устройство не найдено или отключено
-                log.info("stop listener waiting for microphone: %s", exc)
+                if str(exc) != last_message:              # одно и то же сообщение пишем один раз
+                    log.info("stop listener waiting for microphone: %s", exc)
+                    last_message = str(exc)
                 await asyncio.sleep(5)

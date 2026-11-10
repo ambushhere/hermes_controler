@@ -4,7 +4,7 @@ from pathlib import Path
 import pytest
 
 from hermes_desk import install
-from hermes_desk.stopword import StopListener
+from hermes_desk.stopword import StopListener, pick_input_device
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
@@ -139,3 +139,40 @@ def test_real_recordings():
 
     assert count("stop_ru.wav") == 3
     assert count("speech_ru.wav") == 0
+
+
+class StickyRecognizer:
+    """Частичный результат держится, пока не вызван Reset (как в настоящем Vosk без паузы в речи)."""
+
+    def __init__(self):
+        self.partial, self.resets = "гермес стоп", 0
+
+    def AcceptWaveform(self, data):
+        return False
+
+    def PartialResult(self):
+        return json.dumps({"partial": self.partial})
+
+    def Result(self):
+        return json.dumps({"text": ""})
+
+    def Reset(self):
+        self.partial, self.resets = "", self.resets + 1
+
+
+def test_partial_hit_resets_recognizer_so_it_fires_once():
+    now, rec = [0.0], StickyRecognizer()
+    stop = StopListener(recognizer=rec, clock=lambda: now[0])
+    assert stop.feed(b"\0" * 3200) is True
+    now[0] = 2.5
+    assert stop.feed(b"\0" * 3200) is False and rec.resets == 1
+
+
+def test_pick_input_device_prefers_mme_and_needs_input_channels():
+    devices = [dict(name="Microphone (Hermes Desk)", max_input_channels=1, hostapi=1),
+               dict(name="Microphone (Hermes Desk)", max_input_channels=1, hostapi=0),
+               dict(name="Speakers (Hermes Desk)", max_input_channels=0, hostapi=0),
+               dict(name="Other mic", max_input_channels=2, hostapi=0)]
+    hostapis = [{"name": "MME"}, {"name": "Windows DirectSound"}]
+    assert pick_input_device(devices, hostapis, "Hermes Desk") == 1
+    assert pick_input_device(devices, hostapis, "no such") is None

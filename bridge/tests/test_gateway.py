@@ -116,7 +116,7 @@ async def test_switches_when_active_session_changes():
 async def test_running_session_on_attach_reports_turn_in_progress():
     rig = Rig([FakeClient([sess("a", 10)], resume_running=True)])
     assert await rig.run_until(lambda: bool(rig.events))
-    assert rig.events[0][0] == "message.start"
+    assert rig.events[0] == ("bridge.sync", {"running": True})
 
 
 async def test_backoff_on_disconnect():
@@ -138,6 +138,7 @@ async def test_recovers_after_gateway_restart():
     assert await rig.run_until(cond)
     assert rig.statuses[:3] == [True, False, True]
     assert 1 in rig.sleeps                       # после успешного подключения пауза снова начинается с 1 с
+    assert ("bridge.sync", {"running": False}) in rig.events     # возврат к той же сессии сверяет ход
 
 
 async def test_interrupt_and_record_send_expected_calls():
@@ -183,3 +184,16 @@ async def test_no_sessions_keeps_polling_without_error():
     rig = Rig([client])
     await rig.run_until(lambda: client.methods().count("session.active_list") >= 3)
     assert rig.gw.session_id is None and rig.statuses == [True]
+
+
+async def test_backoff_keeps_growing_when_session_rpcs_fail():
+    clients = [FakeClient([sess("a", 1)], fail=("session.active_list",)) for _ in range(8)]
+    rig = Rig(clients)
+    await rig.run_until(lambda: len(rig.sleeps) >= 5)
+    assert rig.sleeps[:5] == [1, 2, 4, 8, 16]
+    assert not any(rig.statuses)                 # экран не мигает «ошибка / норма» на каждом цикле
+
+
+def test_choose_survives_odd_last_active():
+    listing = [sess("a", "yesterday"), sess("b", 5), sess("c", None)]
+    assert choose_session(listing) == "b"

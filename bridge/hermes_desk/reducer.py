@@ -114,6 +114,15 @@ class Reducer:
             index = len(self._tool_ids) - 1 - self._tool_ids[::-1].index(tool_id)
             self._feed[index] = replace(self._feed[index], s="err" if _failed(p.get("result")) else "ok")
 
+    def _on_bridge_sync(self, p: dict, now: float) -> None:
+        """Мост подключился к сессии: шлюз сообщает, идёт ли в ней ход (ход мог кончиться без нас)."""
+        if p.get("running"):
+            if self._state != "working":
+                self._on_message_start({}, now)
+        elif self._state == "working":
+            self._feed = [replace(f, s="ok") if f.s == "run" else f for f in self._feed]
+            self._ended_at, self._state, self._last = now, "idle", "ход завершён"
+
     def _on_session_usage(self, p: dict, now: float) -> None:
         self._set_usage(p.get("usage"))
 
@@ -163,10 +172,11 @@ class Reducer:
             self._state = "listening"
 
     def _set_usage(self, usage) -> None:
-        if not isinstance(usage, dict):
-            return
+        if not isinstance(usage, dict) or ("context_used" not in usage and "context_max" not in usage):
+            return                                    # в этом кадре про контекст ничего нет: оставить прежнее
         used, limit = _int(usage.get("context_used")), _int(usage.get("context_max"))
         if used is None or limit is None or limit <= 0:
+            self._ctx = None                          # размер стал неизвестен: не показывать устаревший процент
             return
         pct = _int(usage.get("context_percent"))
         if pct is None:
