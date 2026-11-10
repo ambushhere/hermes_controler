@@ -2,7 +2,8 @@
 
 Подключение делает собственный клиент Hermes (hermes_cli.gateway_client.connect_gateway):
 он получает одноразовый тикет через локальный управляющий сокет и открывает /api/ws.
-Поэтому мост запускается Python-ом из venv Hermes; код Hermes не изменяется.
+Мост работает в своём venv (Python той же версии 3.11, что у Hermes) и только читает
+исходники и пакеты Hermes через sys.path; код и окружение Hermes не изменяются.
 
 Мост только смотрит (session.active_list, session.resume) и умеет две команды:
 session.interrupt и voice.record. Сессий он не создаёт и текст в разговор не отправляет.
@@ -29,9 +30,12 @@ def hermes_src() -> Path:
 
 
 def _hermes_connect():
-    src = str(hermes_src())
-    if src not in sys.path:
-        sys.path.insert(0, src)
+    # Клиент Hermes импортируется из его исходников, а его зависимости (ruamel и др.) берутся из
+    # venv Hermes, добавленного В КОНЕЦ пути: пакеты самого моста имеют приоритет, Hermes не трогаем.
+    src = hermes_src()
+    for entry, front in ((str(src), True), (str(src / "venv" / "Lib" / "site-packages"), False)):
+        if entry not in sys.path:
+            sys.path.insert(0, entry) if front else sys.path.append(entry)
     from hermes_cli.gateway_client import connect_gateway
     return connect_gateway()
 
