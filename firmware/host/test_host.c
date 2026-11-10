@@ -1,0 +1,196 @@
+/* Тесты логики прошивки на обычном компьютере: разбор протокола, буфер строк, жесты.
+ * Сборка и запуск: firmware/host/run_tests.sh (gcc, без ESP-IDF). */
+#include <assert.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "../main/input.h"
+#include "../main/proto.h"
+
+static int checks;
+#define CHECK(cond) do { checks++; if (!(cond)) { printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); exit(1); } } while (0)
+
+static char *slurp(const char *name, size_t *len) {
+    char path[512];
+    snprintf(path, sizeof path, "../../protocol/samples/%s.json", name);
+    FILE *f = fopen(path, "rb");
+    if (!f) { printf("cannot open %s\n", path); exit(1); }
+    static char buf[8192];
+    *len = fread(buf, 1, sizeof buf - 1, f);
+    buf[*len] = 0;
+    fclose(f);
+    return buf;
+}
+
+static hd_snapshot_t parse_sample(const char *name) {
+    size_t len;
+    char *text = slurp(name, &len);
+    hd_snapshot_t s;
+    memset(&s, 0xAA, sizeof s);
+    CHECK(hd_parse(text, len, &s));
+    return s;
+}
+
+static bool parse(const char *json, hd_snapshot_t *s) { return hd_parse(json, strlen(json), s); }
+
+static void test_samples(void) {
+    hd_snapshot_t s = parse_sample("idle");
+    CHECK(s.state == ST_IDLE && s.has_ctx && s.ctx_pct == 42 && s.ctx_used == 84000 && s.ctx_max == 200000);
+    CHECK(s.feed_n == 0 && s.step == 0 && strcmp(s.last, "тесты прошли") == 0);
+
+    s = parse_sample("working");
+    CHECK(s.state == ST_WORKING && s.ctx_pct == 57 && s.feed_n == 4 && s.step == 4 && s.elapsed == 72);
+    CHECK(s.feed[3].s == 'r' && strcmp(s.feed[3].tool, "terminal") == 0);
+    CHECK(strcmp(s.feed[3].text, "docker compose logs api") == 0);
+    CHECK(s.feed[0].s == 'o' && strcmp(s.feed[2].text, "\"healthcheck\"") == 0);
+    CHECK(strcmp(s.task, "найди, почему падает деплой") == 0);
+
+    s = parse_sample("listening");
+    CHECK(s.state == ST_LISTENING && strstr(s.text, "почини") != NULL);
+    s = parse_sample("speaking");
+    CHECK(s.state == ST_SPEAKING && s.step == 7 && strstr(s.text, "8080") != NULL && strstr(s.text, "—") != NULL);
+    s = parse_sample("ctx_warn");
+    CHECK(s.state == ST_WORKING && s.ctx_pct == 88 && s.feed_n == 2);
+    s = parse_sample("stopped");
+    CHECK(s.state == ST_STOPPED && strstr(s.last, "terminal") != NULL);
+    s = parse_sample("error");
+    CHECK(s.state == ST_ERROR && !s.has_ctx);
+}
+
+static void test_minimal_and_null_ctx(void) {
+    hd_snapshot_t s;
+    CHECK(parse("{\"v\":1,\"state\":\"idle\",\"ctx\":null}", &s));
+    CHECK(s.state == ST_IDLE && !s.has_ctx && s.feed_n == 0 && s.task[0] == 0 && s.text[0] == 0);
+    CHECK(parse("  {\"state\":\"working\",\"unknown\":{\"a\":[1,{\"b\":null}],\"c\":\"x\"},\"v\":1,\"step\":3}\r", &s));
+    CHECK(s.state == ST_WORKING && s.step == 3);
+}
+
+static void test_rejects_bad_input(void) {
+    hd_snapshot_t s, before;
+    CHECK(parse("{\"v\":1,\"state\":\"working\",\"step\":9,\"task\":\"keep\"}", &s));
+    before = s;
+    const char *bad[] = {
+        "{\"v\":2,\"state\":\"idle\"}", "{oops", "", "[]", "null", "{\"v\":1}", "{\"v\":1,\"state\":\"dancing\"}",
+        "{\"v\":1,\"state\":\"idle\",\"feed\":[{\"s\":\"ok\",\"tool\":", "{\"v\":1,\"state\":\"idle\"} trailing",
+        "{\"v\":1,\"state\":\"idle\",\"task\":\"unterminated}", "{\"v\":\"1\",\"state\":\"idle\"}",
+        "{\"v\":1,\"state\":\"idle\",\"ctx\":{\"used\":1,\"max\":2,\"pct\":\"x\"}}",
+        "{\"v\":1,\"state\":\"idle\",\"feed\":{}}",
+    };
+    for (size_t i = 0; i < sizeof bad / sizeof bad[0]; i++) {
+        CHECK(!parse(bad[i], &s));
+        CHECK(memcmp(&s, &before, sizeof s) == 0);
+    }
+    /* глубокая вложенность не роняет разбор */
+    char deep[600];
+    size_t n = (size_t) snprintf(deep, sizeof deep, "{\"v\":1,\"state\":\"idle\",\"x\":");
+    for (int i = 0; i < 200; i++) deep[n++] = '[';
+    deep[n] = 0;
+    CHECK(!parse(deep, &s));
+}
+
+static void test_limits(void) {
+    hd_snapshot_t s;
+    /* 9 записей ленты -> остаются последние пять */
+    char json[4096] = "{\"v\":1,\"state\":\"working\",\"feed\":[";
+    for (int i = 0; i < 9; i++) {
+        char item[80];
+        snprintf(item, sizeof item, "%s{\"s\":\"%s\",\"tool\":\"t%d\",\"text\":\"x\"}", i ? "," : "",
+                 i == 8 ? "run" : (i == 7 ? "err" : "ok"), i);
+        strcat(json, item);
+    }
+    strcat(json, "]}");
+    CHECK(parse(json, &s));
+    CHECK(s.feed_n == 5 && strcmp(s.feed[0].tool, "t4") == 0 && strcmp(s.feed[4].tool, "t8") == 0);
+    CHECK(s.feed[4].s == 'r' && s.feed[3].s == 'e' && s.feed[2].s == 'o');
+
+    /* слишком длинный текст обрезается по границе символа UTF-8 */
+    static char big[6000];
+    strcpy(big, "{\"v\":1,\"state\":\"speaking\",\"text\":\"");
+    for (int i = 0; i < 1000; i++) strcat(big, "я");
+    strcat(big, "\"}");
+    CHECK(parse(big, &s));
+    size_t len = strlen(s.text);
+    CHECK(len <= sizeof s.text - 1 && len >= sizeof s.text - 3 && len % 2 == 0);
+    CHECK((unsigned char) s.text[len - 2] == 0xD1 && (unsigned char) s.text[len - 1] == 0x8F);
+
+    /* pct вне диапазона прижимается, отрицательные числа -> 0 */
+    CHECK(parse("{\"v\":1,\"state\":\"idle\",\"ctx\":{\"used\":5,\"max\":4,\"pct\":250},\"step\":-3}", &s));
+    CHECK(s.has_ctx && s.ctx_pct == 100 && s.step == 0);
+    /* экранирование */
+    CHECK(parse("{\"v\":1,\"state\":\"idle\",\"last\":\"a\\\"b\\\\c\\n\\u044f\\u00ab\"}", &s));
+    CHECK(strcmp(s.last, "a\"b\\c я«") == 0);
+}
+
+static const char *feed_str(hd_linebuf_t *lb, const char *bytes, size_t n, size_t *len, int *lines) {
+    const char *last = NULL;
+    for (size_t i = 0; i < n; i++) {
+        size_t l;
+        const char *line = hd_linebuf_push(lb, (uint8_t) bytes[i], &l);
+        if (line) { last = line; *len = l; (*lines)++; }
+    }
+    return last;
+}
+
+static void test_linebuf(void) {
+    static hd_linebuf_t lb;
+    memset(&lb, 0, sizeof lb);
+    size_t len = 0;
+    int lines = 0;
+    const char *line = feed_str(&lb, "{\"v\":1}\n", 8, &len, &lines);
+    CHECK(line && lines == 1 && len == 7 && strcmp(line, "{\"v\":1}") == 0);
+
+    /* 5000 байт без конца строки, затем нормальная строка: первая отброшена, вторая цела */
+    static char junk[5000];
+    memset(junk, 'x', sizeof junk);
+    lines = 0;
+    CHECK(feed_str(&lb, junk, sizeof junk, &len, &lines) == NULL && lines == 0);
+    CHECK(feed_str(&lb, "\n", 1, &len, &lines) == NULL && lines == 0);
+    const char *ok = "{\"v\":1,\"state\":\"idle\"}\n";
+    line = feed_str(&lb, ok, strlen(ok), &len, &lines);
+    hd_snapshot_t s;
+    CHECK(line && lines == 1 && hd_parse(line, len, &s) && s.state == ST_IDLE);
+
+    /* пустые строки и \r\n */
+    lines = 0;
+    line = feed_str(&lb, "\n\r\nab\r\n", 7, &len, &lines);
+    CHECK(line && strcmp(line, "ab") == 0 && len == 2);
+}
+
+static void test_input(void) {
+    input_reset();
+    CHECK(input_feed(true, 0) == IN_NONE);
+    CHECK(input_feed(true, 100) == IN_NONE);
+    CHECK(input_feed(false, 200) == IN_TAP);                 /* касание 200 мс -> tap на отпускании */
+    CHECK(input_feed(false, 300) == IN_NONE);
+
+    input_reset();
+    CHECK(input_feed(true, 1000) == IN_NONE);
+    CHECK(input_feed(true, 1799) == IN_NONE);
+    CHECK(input_feed(true, 1800) == IN_HOLD);                /* удержание 800 мс -> hold один раз */
+    CHECK(input_feed(true, 2500) == IN_NONE);
+    CHECK(input_feed(false, 2600) == IN_NONE);               /* после hold отпускание - не tap */
+
+    input_reset();
+    CHECK(input_feed(true, 0) == IN_NONE);
+    CHECK(input_feed(false, 20) == IN_NONE);                 /* дребезг короче 30 мс */
+
+    input_reset();
+    CHECK(input_feed(true, 0) == IN_NONE && input_feed(false, 100) == IN_TAP);
+    CHECK(input_feed(true, 300) == IN_NONE && input_feed(false, 400) == IN_TAP);
+
+    input_reset();                                           /* переполнение счётчика миллисекунд */
+    CHECK(input_feed(true, 0xFFFFFF00u) == IN_NONE);
+    CHECK(input_feed(true, 0x00000300u) == IN_HOLD);
+}
+
+int main(void) {
+    test_samples();
+    test_minimal_and_null_ctx();
+    test_rejects_bad_input();
+    test_limits();
+    test_linebuf();
+    test_input();
+    printf("ALL PASSED (%d checks)\n", checks);
+    return 0;
+}

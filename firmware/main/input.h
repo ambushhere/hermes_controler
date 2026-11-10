@@ -1,0 +1,12 @@
+/* Касание экрана -> жесты. Чистая логика: время и состояние тача передаются снаружи. */
+#pragma once
+#include <stdbool.h>
+#include <stdint.h>
+
+#define HD_HOLD_MS 800
+#define HD_DEBOUNCE_MS 30
+
+typedef enum { IN_NONE, IN_TAP, IN_HOLD } hd_input_t;
+
+hd_input_t input_feed(bool touched, uint32_t now_ms);
+void input_reset(void);
