@@ -24,7 +24,11 @@
 ## Состояние на 2026-12-01
 Работает на железе: экран задачи/шагов/контекста, связь с мостом, тап и длинное удержание (стоп), USB-динамик (тон чистый), USB-микрофон (речь rms 300-750, без клиппинга). Коммит `fd775ef`.
 
-В Hermes `config.yaml` (резерв `config.yaml.bak-before-hermesdesk`) добавлено `wake_word.input_device: 'Hermes Desk, MME'`. Первый вариант `Hermes Desk` не подошёл: имя неоднозначно (MME, DirectSound, WASAPI, WDM-KS). Проверить в `%LOCALAPPDATA%\hermes\logs\agent.log` по строке `wake word: opening microphone` открылся ли микрофон платы.
+В Hermes `config.yaml` (резерв `config.yaml.bak-before-hermesdesk`) добавлено `wake_word.input_device: 'Hermes Desk MME'` (без запятой: sounddevice делит селектор по пробелам, и токен `desk,` не находится в имени `Микрофон (Hermes Desk), MME`; исправлено 2026-12-01, резерв `config.yaml.bak-before-wake-selector-fix`). Первый вариант `Hermes Desk` не подошёл: имя неоднозначно (MME, DirectSound, WASAPI, WDM-KS). Проверить в `%LOCALAPPDATA%\hermes\logs\agent.log` по строке `wake word: opening microphone` открылся ли микрофон платы.
+
+## Автозапуск моста (2026-12-01)
+Стоит `%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\HermesDesk.vbs`: запускает `.venv\Scripts\pythonw.exe -m hermes_desk.app` из `bridge/` без окна. Окружение `.venv` создано в этой папке на Python 3.11 (`pip install pyserial websockets pytest pytest-asyncio`). Если папку перенесут, пересоздать `.venv` и скрипт: `from hermes_desk.install import write_startup_script, startup_dir`. Убрать автозапуск: удалить `HermesDesk.vbs`.
+**Не запускать `python -m hermes_desk.install` целиком:** он ищет конфиг в `~/.hermes` (у пользователя `%LOCALAPPDATA%\hermes\config.yaml`), меняет голос озвучки и `start_new_session`, скачивает модель Vosk (~45 МБ). Модели стоп-фразы нет, мост пишет предупреждение и работает без неё.
 
 ## Что осталось
 1. Добиться срабатывания wake word с микрофона платы; русское «Эй, Гермес» может не работать на английской встроенной модели.
