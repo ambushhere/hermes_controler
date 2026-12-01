@@ -36,12 +36,21 @@ def main() -> int:
         print("загрузчик не появился")
         return 2
     print("загрузчик на", port, flush=True)
+    time.sleep(2)                     # Windows ещё ставит драйвер: сразу открыть порт не даёт (FileNotFoundError)
     cmd = [esptool, "--chip", "esp32s3", "--port", port, "--before", "no-reset", "--after", "no-reset",
            "write-flash", "--flash-mode", "dio", "--flash-size", "16MB", "--flash-freq", "80m",
            "0x0", str(BUILD / "bootloader" / "bootloader.bin"),
            "0x8000", str(BUILD / "partition_table" / "partition-table.bin"),
            "0x10000", str(BUILD / "hermes_desk.bin")]
-    return subprocess.call(cmd)
+    for attempt in range(8):          # порт может открыться не с первого раза
+        port = bootloader_port() or port
+        cmd[cmd.index("--port") + 1] = port
+        code = subprocess.call(cmd)
+        if code == 0:
+            return 0
+        print(f"не вышло (код {code}), повтор {attempt + 1}/8", flush=True)
+        time.sleep(1.5)
+    return code
 
 
 if __name__ == "__main__":
