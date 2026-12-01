@@ -5,6 +5,7 @@
 #include <stdint.h>
 
 typedef enum { ST_IDLE, ST_LISTENING, ST_WORKING, ST_SPEAKING, ST_STOPPED, ST_ERROR } hd_state_t;
+typedef enum { TH_ORB, TH_LIST } hd_theme_t;          /* тема экрана; нет поля или незнакомая - орб */
 
 typedef struct {
     char s;            /* 'o' = ok, 'e' = err, 'r' = run */
@@ -40,6 +41,7 @@ typedef struct {
     char title[96];
     hd_sess_t sess[HD_SESS_MAX];
     uint8_t sess_n;
+    hd_theme_t theme;
 } hd_snapshot_t;
 
 /* Разобрать одну строку JSON. false - строка битая или не версии 1; *out при этом не меняется. */

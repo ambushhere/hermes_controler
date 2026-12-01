@@ -6,8 +6,10 @@
 #define HD_HOLD_MS 800
 #define HD_DEBOUNCE_MS 30        /* касание короче - помеха */
 #define HD_RELEASE_MS 120        /* разрыв короче - тач мигнул, палец не убран */
+#define HD_SWIPE_PX 70           /* сдвиг пальца по горизонтали - свайп, а не tap и не hold */
 
-typedef enum { IN_NONE, IN_TAP, IN_HOLD } hd_input_t;
+typedef enum { IN_NONE, IN_TAP, IN_HOLD, IN_SWIPE_LEFT, IN_SWIPE_RIGHT } hd_input_t;
 
-hd_input_t input_feed(bool touched, uint32_t now_ms);
+hd_input_t input_feed(bool touched, uint32_t now_ms);            /* без координат: только tap и hold */
+hd_input_t input_feed_xy(bool touched, int x, uint32_t now_ms);  /* x < 0 - координата неизвестна */
 void input_reset(void);

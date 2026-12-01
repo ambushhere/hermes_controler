@@ -8,6 +8,8 @@
 from __future__ import annotations
 
 import argparse
+import json
+import logging
 import os
 import shutil
 import subprocess
@@ -37,6 +39,28 @@ def data_dir() -> Path:
 
 def model_dir() -> Path:
     return data_dir() / "models" / MODEL_NAME
+
+
+def settings_path() -> Path:
+    return data_dir() / "settings.json"
+
+
+def load_settings(path: Path | None = None) -> dict:
+    """Настройки моста, которые меняет пользователь (тема экрана). Нет файла или битый - пусто."""
+    try:
+        data = json.loads((path or settings_path()).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def save_settings(settings: dict, path: Path | None = None) -> None:
+    path = path or settings_path()
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(settings, ensure_ascii=False, indent=1), encoding="utf-8")
+    except OSError as exc:                        # не записалось - тема просто не запомнится
+        logging.getLogger(__name__).warning("settings not saved: %s", exc)
 
 
 def _hermes(args: list[str]) -> int:

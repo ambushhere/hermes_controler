@@ -19,6 +19,7 @@ FEED_TEXT_MAX = 28
 SESS_MAX = 4
 SESS_TITLE_MAX = 20
 SESS_ACT_MAX = 16
+THEMES = ("orb", "list")       # «Орб» и «Диспетчер»; прошивка 0.4.0+, старые поле пропускают
 TEXT_MAX = 240
 LAST_MAX = 30
 FEED_MAX = 5
@@ -80,6 +81,7 @@ class Snapshot:
     last: str = ""
     title: str = ""
     sess: list[SessionRow] = field(default_factory=list)
+    theme: str = "orb"
 
     def to_dict(self) -> dict:
         if self.state not in STATES:
@@ -104,6 +106,7 @@ class Snapshot:
             "sess": [{"t": clean(row.title, SESS_TITLE_MAX), "s": row.state if row.state in STATES else "idle",
                       "a": clean(row.act, SESS_ACT_MAX), "n": max(0, int(row.step)), "sel": bool(row.sel)}
                      for row in self.sess[:SESS_MAX]],
+            "theme": self.theme if self.theme in THEMES else THEMES[0],
         }
 
     def to_line(self) -> bytes:
@@ -126,4 +129,5 @@ def from_dict(data: dict) -> Snapshot:
         title=data.get("title", ""),
         sess=[SessionRow(r.get("t", ""), r.get("s", "idle"), r.get("a", ""), r.get("n", 0), bool(r.get("sel")))
               for r in data.get("sess", []) if isinstance(r, dict)],
+        theme=data.get("theme", "orb"),
     )

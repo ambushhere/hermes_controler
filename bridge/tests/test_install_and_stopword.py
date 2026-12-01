@@ -221,3 +221,12 @@ def test_use_rate_rebuilds_recognizer_for_native_rate():
     assert made == []                                   # 16 кГц - исходный распознаватель
     hear._use_rate(44100)
     assert made == [44100] and hear.feed(CHUNK) == WAKE
+
+
+def test_settings_roundtrip_and_broken_file(tmp_path):
+    path = tmp_path / "s" / "settings.json"
+    assert install.load_settings(path) == {}
+    install.save_settings({"theme": "list"}, path)
+    assert install.load_settings(path) == {"theme": "list"}
+    path.write_text("{oops", encoding="utf-8")
+    assert install.load_settings(path) == {}

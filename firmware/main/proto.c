@@ -386,6 +386,10 @@ bool hd_parse(const char *line, size_t len, hd_snapshot_t *out) {
                 s.elapsed = (uint32_t) (v < 0 ? 0 : v);
             } else if (!strcmp(key, "feed")) {
                 if (!parse_feed(&c, &s, 1)) return false;
+            } else if (!strcmp(key, "theme")) {
+                char name[8];
+                if (!str(&c, name, sizeof name)) return false;
+                s.theme = !strcmp(name, "list") ? TH_LIST : TH_ORB;
             } else if (!strcmp(key, "title")) {
                 if (!str(&c, s.title, sizeof s.title)) return false;
             } else if (!strcmp(key, "sess")) {

@@ -266,3 +266,16 @@ def test_focus_switch_keeps_watched_session_state():
     b.on_session("b")                                         # фокус ушёл на «b»: её шаги не теряются
     assert b.reducer.snapshot(100.0).step == 1
     assert "a" in b.others
+
+
+
+def test_swipe_cycles_theme_and_saves_choice():
+    saved = []
+    b = Bridge(FakeGateway(), clock=lambda: 100.0)
+    b.on_theme = saved.append
+    assert b.snapshot().theme == "orb"
+    b.on_device_event({"v": 1, "ev": "swipe", "dir": "right"})
+    assert b.snapshot().theme == "list" and saved == ["list"]
+    b.on_device_event({"v": 1, "ev": "swipe", "dir": "left"})
+    b.on_device_event({"v": 1, "ev": "swipe", "dir": "left"})
+    assert b.theme == "list" and saved == ["list", "orb", "list"]       # по кругу в обе стороны

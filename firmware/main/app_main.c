@@ -1,6 +1,6 @@
 /* Hermes Desk: главный цикл.
  *
- * USB CDC -> строки -> hd_parse -> экран. Тач -> tap/hold -> CDC. 5 с без валидного снимка -> "НЕТ СВЯЗИ С ПК".
+ * USB CDC -> строки -> hd_parse -> экран. Тач -> tap/hold/swipe -> CDC. 5 с без валидного снимка -> "НЕТ СВЯЗИ С ПК".
  * Звук (USB Audio) добавляется отдельным этапом: см. firmware/README.md.
  */
 #include <stdio.h>
@@ -21,7 +21,7 @@
 #include "ui.h"
 #include "usb_composite.h"
 
-#define FW_VERSION "0.3.0"
+#define FW_VERSION "0.4.0"
 #define LINK_TIMEOUT_MS 5000
 #define BACKLIGHT_PCT 60
 
@@ -74,9 +74,16 @@ static void usb_start(void) {
     ESP_ERROR_CHECK(tusb_cdc_acm_init(&acm));
 }
 
-static bool screen_touched(void) {
+static bool screen_touched(int *x) {
     lv_indev_t *indev = lv_indev_get_next(NULL);
-    return indev != NULL && lv_indev_get_state(indev) == LV_INDEV_STATE_PRESSED;
+    bool down = indev != NULL && lv_indev_get_state(indev) == LV_INDEV_STATE_PRESSED;
+    *x = -1;
+    if (down) {
+        lv_point_t p;
+        lv_indev_get_point(indev, &p);
+        *x = p.x;
+    }
+    return down;
 }
 
 void app_main(void) {
@@ -123,9 +130,13 @@ void app_main(void) {
             no_link_shown = true;
         }
 
-        switch (input_feed(screen_touched(), now_ms())) {
+        int x;
+        bool touched = screen_touched(&x);
+        switch (input_feed_xy(touched, x, now_ms())) {
         case IN_TAP: cdc_send("{\"v\":1,\"ev\":\"tap\"}\n"); break;
         case IN_HOLD: cdc_send("{\"v\":1,\"ev\":\"hold\"}\n"); break;
+        case IN_SWIPE_LEFT: cdc_send("{\"v\":1,\"ev\":\"swipe\",\"dir\":\"left\"}\n"); break;
+        case IN_SWIPE_RIGHT: cdc_send("{\"v\":1,\"ev\":\"swipe\",\"dir\":\"right\"}\n"); break;
         default: break;
         }
         vTaskDelay(pdMS_TO_TICKS(20));

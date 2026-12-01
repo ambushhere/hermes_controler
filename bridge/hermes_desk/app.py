@@ -18,7 +18,7 @@ from typing import Callable
 
 from .gateway import BUSY, RECORDING, VOICE_OFF
 from .reducer import Reducer
-from .snapshot import SessionRow, Snapshot
+from .snapshot import THEMES, SessionRow, Snapshot
 from .stopword import STOP, WAKE
 
 log = logging.getLogger("hermes_desk")
@@ -48,6 +48,8 @@ class Bridge:
         self.others: dict[str, Reducer] = {}           # остальные видимые сессии: строка в списке
         self._listing: list[dict] = []
         self.chime = None                              # звук «ответ готов» (chime.Chime), включает main
+        self.theme = "orb"                             # тема экрана; свайп по экрану листает THEMES
+        self.on_theme: Callable[[str], None] | None = None   # сохранить выбор (main пишет в settings.json)
         self._gateway_ok = True
         self._clock = clock
         self._session: str | None = None
@@ -113,6 +115,12 @@ class Bridge:
             mic, spk = event.get("mic"), event.get("spk")
             if isinstance(mic, bool) and isinstance(spk, bool):
                 self.reducer.set_audio(mic, spk, self._clock())
+        elif kind == "swipe":
+            step = -1 if event.get("dir") == "left" else 1
+            self.theme = THEMES[(THEMES.index(self.theme) + step) % len(THEMES)] if self.theme in THEMES else THEMES[0]
+            log.info("theme -> %s", self.theme)
+            if self.on_theme is not None:
+                self.on_theme(self.theme)
         elif kind == "hello":
             log.info("device firmware %s", event.get("fw"))
 
@@ -155,6 +163,7 @@ class Bridge:
             else:
                 self._hint = None
         snap.title, snap.sess = self._rows(snap, now)
+        snap.theme = self.theme
         return snap
 
     def _rows(self, focus: Snapshot, now: float) -> tuple[str, list[SessionRow]]:
@@ -213,6 +222,13 @@ async def _run(args) -> None:
     from .link import DeviceLink
 
     bridge = Bridge(None)
+    from .install import load_settings, save_settings
+    settings = load_settings()
+    if args.theme:
+        settings["theme"] = args.theme
+        save_settings(settings)
+    bridge.theme = settings.get("theme") if settings.get("theme") in THEMES else THEMES[0]
+    bridge.on_theme = lambda theme: save_settings({**load_settings(), "theme": theme})
     if not args.simulate and args.chime:
         from .chime import Chime
         bridge.chime = Chime(args.chime)
@@ -282,6 +298,7 @@ def main() -> None:
     parser.add_argument("--no-wake-phrase", action="store_true", help="не слушать «Эй, Гермес»")
     parser.add_argument("--chime", type=int, default=1, metavar="N",
                         help="звук «ответ готов» на динамике платы, как в Hermes Desktop: 1-14 (вариант из настроек Desktop), 0 - выкл")
+    parser.add_argument("--theme", choices=THEMES, help="тема экрана (запоминается); на плате - свайп влево/вправо")
     parser.add_argument("-v", "--verbose", action="store_true")
     args = parser.parse_args()
     _setup_logging(args.verbose)

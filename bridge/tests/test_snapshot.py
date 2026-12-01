@@ -67,3 +67,7 @@ def test_samples_roundtrip(path):
 
 def test_eight_samples_present():
     assert len(SAMPLES) == 8
+
+
+def test_unknown_theme_falls_back_to_orb():
+    assert json.loads(Snapshot("idle", None, "", [], 0, 0, "", "", theme="neon").to_line())["theme"] == "orb"

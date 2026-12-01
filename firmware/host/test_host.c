@@ -119,7 +119,9 @@ static void test_sessions(void) {
     CHECK(s.sess_n == 4 && s.sess[0].s == ST_IDLE && s.sess[3].sel && s.sess[3].n == 0 && strcmp(s.sess[3].t, "d") == 0);
     /* старый снимок без sess и title - пустой список */
     CHECK(parse("{\"v\":1,\"state\":\"idle\"}", &s));
-    CHECK(s.sess_n == 0 && s.title[0] == 0);
+    CHECK(s.sess_n == 0 && s.title[0] == 0 && s.theme == TH_ORB);
+    CHECK(parse("{\"v\":1,\"state\":\"idle\",\"theme\":\"list\"}", &s) && s.theme == TH_LIST);
+    CHECK(parse("{\"v\":1,\"state\":\"idle\",\"theme\":\"neon-pink\"}", &s) && s.theme == TH_ORB);
     CHECK(!parse("{\"v\":1,\"state\":\"idle\",\"sess\":[{\"sel\":1}]}", &s));
     CHECK(!parse("{\"v\":1,\"state\":\"idle\",\"sess\":{}}", &s));
 }
@@ -240,6 +242,34 @@ static void test_input(void) {
     CHECK(input_feed(true, 0x00000300u) == IN_HOLD);
 }
 
+static void test_swipe(void) {
+    input_reset();                                           /* ведём палец влево на 120 px за 300 мс */
+    CHECK(input_feed_xy(true, 250, 0) == IN_NONE);
+    CHECK(input_feed_xy(true, 200, 100) == IN_NONE);
+    CHECK(input_feed_xy(true, 130, 300) == IN_NONE);
+    CHECK(input_feed_xy(false, -1, 320) == IN_NONE);
+    CHECK(input_feed_xy(false, -1, 450) == IN_SWIPE_LEFT);
+
+    input_reset();                                           /* медленный свайп вправо: hold не срабатывает */
+    CHECK(input_feed_xy(true, 50, 0) == IN_NONE);
+    CHECK(input_feed_xy(true, 140, 500) == IN_NONE);
+    CHECK(input_feed_xy(true, 200, 900) == IN_NONE);
+    CHECK(input_feed_xy(false, -1, 1000) == IN_NONE);
+    CHECK(input_feed_xy(false, -1, 1200) == IN_SWIPE_RIGHT);
+
+    input_reset();                                           /* дрожь пальца меньше порога - обычный tap */
+    CHECK(input_feed_xy(true, 160, 0) == IN_NONE);
+    CHECK(input_feed_xy(true, 190, 100) == IN_NONE);
+    CHECK(input_feed_xy(false, -1, 200) == IN_NONE);
+    CHECK(input_feed_xy(false, -1, 330) == IN_TAP);
+
+    input_reset();                                           /* после hold сдвиг уже ничего не значит */
+    CHECK(input_feed_xy(true, 100, 0) == IN_NONE);
+    CHECK(input_feed_xy(true, 100, 800) == IN_HOLD);
+    CHECK(input_feed_xy(true, 250, 900) == IN_NONE);
+    CHECK(input_feed_xy(false, -1, 1000) == IN_NONE && input_feed_xy(false, -1, 1200) == IN_NONE);
+}
+
 static void test_audio_slip(void) {
     /* fill - сколько отсчётов динамика лежит в USB-буфере; цель около 40 мс = 640 отсчётов при 16 кГц */
     CHECK(audio_slip(640) == 0);
@@ -275,6 +305,7 @@ int main(void) {
     test_limits();
     test_linebuf();
     test_input();
+    test_swipe();
     printf("ALL PASSED (%d checks)\n", checks);
     return 0;
 }

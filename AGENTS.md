@@ -44,6 +44,10 @@
 - Протокол: новые поля `title` и `sess`, `feed.tool` теперь действие человеческим языком (`bridge/hermes_desk/humanize.py`, деталь из поля `context` события `tool.start`), строка до 3072 байт. Уровень микрофона прошивка считает сама (`audio_level` в `audio_logic.c`, `audio_io_mic_level`).
 - Мост следит за всеми видимыми сессиями (до 4): `session.resume` на одном соединении подписывает сразу на несколько сессий (проверено: события первой сессии идут и после resume других). Фокус (`choose_session`: идущая, иначе свежая; статус хода в `active_list` - `working`) получает голос и тап; остальные - строки списка. Сессии без названия подписаны первой фразой пользователя из истории.
 
+## Темы экрана: «Орб» и «Диспетчер» (2026-12-01, прошивка 0.4.0)
+- `firmware/main/ui.c` выбирает тему по полю `theme` снимка; `ui_orb.c` - крупный орб (шрифты 16/20/40 px: `fonts/mono16.c`, `mono20b.c`, `mono40b.c` - только цифры и `:`, сделаны `npx lv_font_conv@latest`, у 1.5.2 нет `--lv-font-name`), `ui_list.c` - прежний «Диспетчер». Каждая тема в своём контейнере 320x240, свой `lv_timer`, неактивная не анимируется.
+- Свайп влево/вправо (`input_feed_xy`, порог 70 px; ведущий палец не даёт hold) -> событие `swipe` -> мост листает `THEMES` и пишет выбор в `%LOCALAPPDATA%\HermesDesk\settings.json`; `--theme orb|list` задаёт явно. По умолчанию - орб.
+
 ## Звук «ответ готов» (2026-12-01)
 - `bridge/hermes_desk/chime.py`: на `message.complete` любой видимой сессии мост играет на динамике платы тот же сигнал, что Hermes Desktop (`apps/desktop/src/lib/completion-sound.ts`). 14 вариантов отрендерены из исходника Desktop (типы убраны `node` `module.stripTypeScriptTypes`, рендер `OfflineAudioContext` в браузере по той же цепочке ФНЧ 3.8 кГц + реверб) в `hermes_desk/sounds/chime_NN.wav` (16 кГц, пик приведён к 0.6: у Desktop около -30 дБ, на динамике платы не слышно).
 - Вариант: `python -m hermes_desk.app --chime N` (1 - по умолчанию, как в Desktop; 0 - выкл). Выбор в настройках Desktop мост не читает: он хранится в localStorage окна.
