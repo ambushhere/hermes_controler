@@ -14,3 +14,9 @@ int audio_slip(uint32_t fill);
 
 /* Громкость динамика из запроса Windows (1/256 дБ, диапазон -50..0 дБ) в проценты 0..100 для esp_codec_dev. */
 int audio_vol_percent(int16_t db256, bool mute);
+
+/* Уровень звука блока для экрана, 0..100: пик в «битах» (~6 дБ на бит), шкала от -54 до -6 дБ. Без float. */
+uint8_t audio_level(const int16_t *samples, uint32_t n);
+
+/* Сглаживание индикатора: вверх сразу, вниз плавно (четверть разницы за блок). */
+uint8_t audio_level_smooth(uint8_t prev, uint8_t now);

@@ -21,7 +21,7 @@
 #include "ui.h"
 #include "usb_composite.h"
 
-#define FW_VERSION "0.2.0"
+#define FW_VERSION "0.3.0"
 #define LINK_TIMEOUT_MS 5000
 #define BACKLIGHT_PCT 60
 
@@ -80,7 +80,7 @@ static bool screen_touched(void) {
 }
 
 void app_main(void) {
-    rx_stream = xStreamBufferCreate(2048, 1);
+    rx_stream = xStreamBufferCreate(8192, 1);      /* снимок до 3 КБ, запас на два подряд */
     lv_display_t *disp = bsp_display_start();
     bsp_display_brightness_set(BACKLIGHT_PCT);
     bsp_display_lock(0);

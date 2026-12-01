@@ -1,21 +1,43 @@
-"""Русская стоп-фраза «Гермес, стоп»: офлайн-распознавание Vosk с грамматикой из одной фразы.
+"""Голосовые фразы на русском: «Эй, Гермес» (начать запрос) и «Гермес, стоп» (прервать ход).
 
-Звук никуда не отправляется: модель работает локально, наружу выходит только факт срабатывания.
+Офлайн-распознавание Vosk (vosk-model-small-ru) БЕЗ грамматики: с грамматикой из нескольких слов модель
+подгоняет любую речь под эти слова («Эй, послушай» превращалось в «эй гермес», фраза про Германию -
+в «гермес гермес стоп»). Свободное распознавание с языковой моделью таких ошибок не давало; фразы ищутся
+в его тексте по соседним словам. Звук никуда не отправляется: наружу выходит только имя сработавшей фразы.
 """
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
+import re
 import time
 from pathlib import Path
 from typing import Callable
 
 log = logging.getLogger(__name__)
 
-PHRASE = "гермес стоп"
 RATE = 16000
 COOLDOWN_S = 2.0
+WAKE, STOP = "wake", "stop"
+
+# Порядок важен: в «эй гермес стоп» сработает стоп. Падеж «гермеса» распознаётся так же часто, как «гермес».
+_W = r"(?<!\S)"
+_E = r"(?!\S)"
+PHRASES: tuple[tuple[str, re.Pattern[str]], ...] = (
+    (STOP, re.compile(_W + r"гермес[а-я]*\s+стоп" + _E)),
+    (WAKE, re.compile(_W + r"эй\s+гермес[а-я]*" + _E)),
+)
+
+
+def match_phrase(text: str) -> str | None:
+    """Имя фразы, найденной в распознанном тексте, иначе None."""
+    text = " ".join(str(text).lower().replace("ё", "е").split())
+    for name, pattern in PHRASES:
+        if pattern.search(text):
+            return name
+    return None
 
 
 _API_RANK = {"mme": 0, "windows directsound": 1, "windows wasapi": 2}   # MME сам пересчитывает частоту в 16 кГц
@@ -36,43 +58,55 @@ def pick_input_device(devices, hostapis, name: str) -> int | None:
     return None if best is None else best[1]
 
 
-class StopListener:
-    def __init__(self, recognizer, clock: Callable[[], float] = time.monotonic, phrase: str = PHRASE):
+class PhraseListener:
+    def __init__(self, recognizer, clock: Callable[[], float] = time.monotonic,
+                 enabled: frozenset[str] = frozenset({WAKE, STOP}), make_recognizer=None):
         self._rec = recognizer
+        self._rate = RATE
+        self._make_recognizer = make_recognizer          # rate -> recognizer; Vosk сам пересчитывает частоту
         self._clock = clock
-        self._phrase = phrase
-        self._last_hit: float | None = None
+        self._enabled = enabled
+        self._last_hit: dict[str, float] = {}
 
     @classmethod
-    def from_model(cls, model_dir: str | Path) -> "StopListener":
+    def from_model(cls, model_dir: str | Path, **kw) -> "PhraseListener":
         import vosk
 
         vosk.SetLogLevel(-1)
         model = vosk.Model(str(model_dir))
-        grammar = json.dumps([PHRASE, "[unk]"], ensure_ascii=False)
-        return cls(vosk.KaldiRecognizer(model, RATE, grammar))
+        return cls(vosk.KaldiRecognizer(model, RATE), make_recognizer=lambda rate: vosk.KaldiRecognizer(model, rate), **kw)
 
-    def feed(self, pcm16: bytes) -> bool:
-        """Скормить кусок звука (16 кГц, моно, int16). True - фраза только что прозвучала."""
+    def _use_rate(self, rate: int) -> None:
+        if rate != self._rate and self._make_recognizer is not None:
+            self._rec, self._rate = self._make_recognizer(rate), rate
+
+    def feed(self, pcm16: bytes) -> str | None:
+        """Скормить кусок звука (16 кГц, моно, int16). Возвращает WAKE/STOP, если фраза только что прозвучала."""
         if not pcm16:
-            return False
+            return None
         if self._rec.AcceptWaveform(pcm16):
             heard = json.loads(self._rec.Result()).get("text", "")
-        else:
+        else:                                             # промежуточный результат: «эй гермес» видно через ~0,4 с
             heard = json.loads(self._rec.PartialResult()).get("partial", "")
-        if self._phrase not in heard:
-            return False
+        name = match_phrase(heard)
+        if name is None or name not in self._enabled:
+            return None
         reset = getattr(self._rec, "Reset", None)       # иначе частичный результат держит фразу до паузы в речи
         if callable(reset):
             reset()
         now = self._clock()
-        if self._last_hit is not None and now - self._last_hit < COOLDOWN_S:
-            return False
-        self._last_hit = now
-        return True
+        last = self._last_hit.get(name)
+        if last is not None and now - last < COOLDOWN_S:
+            return None
+        self._last_hit[name] = now
+        return name
 
-    async def run(self, on_stop: Callable[[], None], device_name: str = "Hermes Desk") -> None:
-        """Слушать микрофон девайса, пока задача не отменена. Нет устройства - ждать и пробовать снова."""
+    async def run(self, on_phrase: Callable[[str], None], device_name: str = "Hermes Desk") -> None:
+        """Слушать микрофон девайса, пока задача не отменена. Нет устройства - ждать и пробовать снова.
+
+        Открытие пробуется на 16 кГц и на родной частоте устройства (так открывает Hermes); после
+        неудачного круга PortAudio переинициализируется: список устройств мог устареть (плату
+        переподключили или перепрошили), а часть процессов получала `MME error 11` до повторной попытки."""
         import sounddevice as sd
 
         loop = asyncio.get_running_loop()
@@ -87,21 +121,36 @@ class StopListener:
             def callback(indata, frames, when, status):
                 loop.call_soon_threadsafe(put, bytes(indata))
 
+            errors = []
             try:
                 index = pick_input_device(list(sd.query_devices()), list(sd.query_hostapis()), device_name)
                 if index is None:
                     raise LookupError(f"microphone {device_name!r} not found")
-                with sd.RawInputStream(samplerate=RATE, blocksize=RATE // 10, dtype="int16", channels=1,
-                                       device=index, callback=callback):
-                    log.info("stop phrase listener on %r (device %s)", device_name, index)
-                    last_message = None
-                    while True:
-                        if self.feed(await queue.get()):
-                            on_stop()
+                native = int(sd.query_devices(index).get("default_samplerate") or RATE)
+                for rate in dict.fromkeys((RATE, native)):
+                    try:
+                        stream = sd.RawInputStream(samplerate=rate, blocksize=rate // 10, dtype="int16",
+                                                   channels=1, device=index, callback=callback)
+                    except Exception as exc:  # noqa: BLE001
+                        errors.append(f"{rate} Hz: {exc}")
+                        continue
+                    self._use_rate(rate)
+                    with stream:
+                        log.info("phrase listener on %r (device %s, %d Hz): %s", device_name, index, rate,
+                                 sorted(self._enabled))
+                        last_message = None
+                        while True:
+                            name = self.feed(await queue.get())
+                            if name:
+                                on_phrase(name)
+                raise OSError("; ".join(errors))
             except asyncio.CancelledError:
                 raise
             except Exception as exc:  # noqa: BLE001 - устройство не найдено или отключено
                 if str(exc) != last_message:              # одно и то же сообщение пишем один раз
-                    log.info("stop listener waiting for microphone: %s", exc)
+                    log.info("phrase listener waiting for microphone: %s", exc)
                     last_message = str(exc)
                 await asyncio.sleep(5)
+                with contextlib.suppress(Exception):      # свежий список устройств на следующий круг
+                    sd._terminate()
+                    sd._initialize()

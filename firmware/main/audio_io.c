@@ -17,6 +17,9 @@ static const char *TAG = "audio_io";
 #define BLOCK_BYTES (AUDIO_BLOCK_SAMPLES * 2)
 
 static esp_codec_dev_handle_t mic, spk;
+static volatile uint8_t mic_level;          /* 0..100, обновляется каждые 10 мс */
+
+uint8_t audio_io_mic_level(void) { return mic_level; }
 
 /* Микрофон: читаем кодек всегда (он тактирует общую шину I2S), в USB отдаём, пока Windows слушает. */
 static void mic_task(void *arg) {
@@ -26,6 +29,7 @@ static void mic_task(void *arg) {
             vTaskDelay(pdMS_TO_TICKS(10));
             continue;
         }
+        mic_level = audio_level_smooth(mic_level, audio_level(block, AUDIO_BLOCK_SAMPLES));
         if (usb_audio_mic_streaming() && tud_audio_mounted()) tud_audio_write(block, BLOCK_BYTES);
     }
 }

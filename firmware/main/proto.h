@@ -8,11 +8,22 @@ typedef enum { ST_IDLE, ST_LISTENING, ST_WORKING, ST_SPEAKING, ST_STOPPED, ST_ER
 
 typedef struct {
     char s;            /* 'o' = ok, 'e' = err, 'r' = run */
-    char tool[32];
+    char tool[48];     /* действие: «Правлю файл» */
     char text[96];
 } hd_feed_t;
 
 #define HD_FEED_MAX 5
+
+/* Строка списка сессий: название, состояние, действие, номер шага, выбрана ли (её подробности на экране). */
+typedef struct {
+    char t[64];
+    hd_state_t s;
+    char a[48];
+    uint16_t n;
+    bool sel;
+} hd_sess_t;
+
+#define HD_SESS_MAX 4
 
 typedef struct {
     hd_state_t state;
@@ -26,6 +37,9 @@ typedef struct {
     uint32_t elapsed;
     char text[768];
     char last[96];
+    char title[96];
+    hd_sess_t sess[HD_SESS_MAX];
+    uint8_t sess_n;
 } hd_snapshot_t;
 
 /* Разобрать одну строку JSON. false - строка битая или не версии 1; *out при этом не меняется. */

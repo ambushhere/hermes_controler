@@ -8,17 +8,18 @@
 - `enclosure/` - корпус; `docs/superpowers/plans/` - планы этапов (USB-звук: `2026-12-01-usb-audio.md`).
 
 ## Команды
-- Тесты моста: `.venv\Scripts\python.exe -m pytest` в `bridge/` (121 passed, 2 skipped). Не использовать `uv run` в `bridge/`: он создаёт venv на Python 3.13.
-- Хост-тесты прошивки: `wsl sh firmware/host/run_tests.sh` (108 проверок).
+- Тесты моста: `.venv\Scripts\python.exe -m pytest` в `bridge/` (163 passed, 2 skipped). Не использовать `uv run` в `bridge/`: он создаёт venv на Python 3.13.
+- Хост-тесты прошивки: `wsl sh firmware/host/run_tests.sh` (125 проверок).
 - Запуск моста: из `bridge/` `..\.venv\Scripts\python.exe -m hermes_desk.app -v --no-stop-phrase`. Автозапуск: `python -m hermes_desk.install` (только с согласия пользователя).
 - Сборка прошивки: Docker с ESP-IDF 5.4, **абсолютный** путь проекта в монтировании; полная сборка около 10 минут. Результат `firmware/build/hermes_desk.bin`.
 - Прошивка: `esptool --chip esp32s3 write-flash --flash-mode dio --flash-size 16MB --flash-freq 80m 0x0 bootloader.bin 0x8000 partition-table.bin 0x10000 hermes_desk.bin`. Плату в загрузчик переводит только человек: зажать RST на 2-3 секунды (мигает зелёный светодиод). После прошивки выдернуть и воткнуть кабель, ничего не нажимая, иначе плата остаётся в загрузчике. Загрузчик - 303A:1001, рабочая прошивка - 303A:4001, серийный номер HD0001.
 
 ## Факты, которые легко забыть
 - `session.interrupt` требует `execution_generation` (из `session.resume` и событий сессии), иначе `stale_generation`. Уже сделано в `gateway.py`.
-- `voice.record` отвечает 4015, пока в Hermes не включён `/voice on`. Мост этого включить не может; на экране подсказка «голос выкл: /voice on».
+- `voice.record` отвечает 4015, пока в сессии не включён голос. Мост включает его сам: `slash.exec` с `/voice on` в своей сессии и повтор записи (`Gateway.record`). Проверено 2026-12-01.
 - Тач FT6336U дребезжит: отпускание дебаунсится 120 мс, удержание 800 мс (`firmware/main/input.c`).
 - Windows: если порт завис, помогает переткнуть кабель. После смены дескрипторов COM-порт может получить новый номер (сейчас COM5); мост ищет порт по VID/PID/серийнику.
+- PortAudio в процессе `gateway` перечисляет аудиоустройства один раз при старте. Если плату подключили или перепрошили после запуска, wake word пишет `No input device matching`, а ухо неактивно. Перезапуск окна Hermes не помогает: нужно завершить `python … gateway run` (`Stop-Process`) и запустить Hermes снова. Проверено 2026-12-01: после этого `listening for 'hey hermes'` на `Микрофон (Hermes Desk)`, MME.
 - Микрофон платы из Python открывается через WDM-KS, а MME/DirectSound/WASAPI в песочнице агента отказывали (с другими микрофонами тоже). Hermes открывает устройство через PortAudio.
 
 ## Состояние на 2026-12-01
@@ -30,8 +31,21 @@
 Стоит `%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\HermesDesk.vbs`: запускает `.venv\Scripts\pythonw.exe -m hermes_desk.app` из `bridge/` без окна. Окружение `.venv` создано в этой папке на Python 3.11 (`pip install pyserial websockets pytest pytest-asyncio`). Если папку перенесут, пересоздать `.venv` и скрипт: `from hermes_desk.install import write_startup_script, startup_dir`. Убрать автозапуск: удалить `HermesDesk.vbs`.
 **Не запускать `python -m hermes_desk.install` целиком:** он ищет конфиг в `~/.hermes` (у пользователя `%LOCALAPPDATA%\hermes\config.yaml`), меняет голос озвучки и `start_new_session`, скачивает модель Vosk (~45 МБ). Модели стоп-фразы нет, мост пишет предупреждение и работает без неё.
 
+## Голос: «Эй, Гермес» по-русски (2026-12-01)
+- Встроенный wake word Hermes понимает только английское «hey hermes», поэтому русскую фразу слушает мост: `bridge/hermes_desk/stopword.py`, класс `PhraseListener`, Vosk `vosk-model-small-ru-0.22` (`%LOCALAPPDATA%\HermesDesk\models`). Распознавание свободное, без грамматики: с грамматикой модель подгоняла любую речь под «эй гермес» и «гермес стоп» (ложные срабатывания на «Эй, послушай» и на фразе про Германию). Фразы ищутся регуляркой по соседним словам (`match_phrase`).
+- Цепочка: «эй гермес» → `voice.record` (Hermes пишет с устройства записи Windows по умолчанию) → `voice.transcript` приходит МОСТУ (тому, кто начал запись), а не окну Desktop → мост отправляет текст через `prompt.submit` с `voice_turn: true`. Окно Desktop ответ видит: `_rebind_live_transport` добавляет подписчика, а не вытесняет. Тап по экрану идёт тем же путём.
+- Ухо Hermes Desktop должно быть ВЫКЛЮЧЕНО: пока оно держит микрофон, `voice.record` от моста отвечает `{"status": "busy", "reason": "wake_owned"}`. Установщик ставит `wake_word.enabled: false`. Кроме того, в сессии нужен `/voice on` (иначе код 4015).
+- Проверено на синтезированной речи (edge-tts Dmitry/Svetlana, SAPI Irina, 20 записей): «эй гермес» 5/5, «гермес стоп» 3/3, ловушек 0/11. «Хей, Гермес» не ловится (модель слышит «все гермес»). Тесты моста: 152 passed, 2 skipped.
+- Автозапуск моста: задача планировщика `HermesDesk` (при входе), `conhost.exe --headless python.exe -m hermes_desk.app` (`install.register_logon_task`). Под `pythonw.exe` и под WScript-скриптом из автозагрузки (`Run …, 0` и `7`) PortAudio получает `MME error 11` на любом микрофоне, причём и после переинициализации. Из планировщика с консолью микрофон открывается. Причина не выяснена; `HermesDesk.vbs` удалён. Процессы, которые запускает агент Hermes, тоже получают `MME error 11`: проверять микрофон нужно через задачу планировщика.
+- STT Hermes: `stt.local.language: ru` (при автоопределении whisper `base` выбирал `en` и выбрасывал русскую речь как галлюцинацию). `wake_word.enabled: false`. Резерв `config.yaml.bak-before-ru-stt`.
+
+## Экран «Диспетчер» и несколько сессий (2026-12-01, прошивка 0.3.0)
+- Макет: `sketches/002-screen-redesign/index.html` (пользователь выбрал вариант B). Прошивка: `firmware/main/ui.c` - шапка с живым индикатором (спиннер, пульс по уровню микрофона, полосы речи, дыхание в простое), название сессии, шаги «действие · деталь», волна микрофона, список сессий внизу (если их ≥ 2). Анимации - `lv_timer` 40 мс.
+- Протокол: новые поля `title` и `sess`, `feed.tool` теперь действие человеческим языком (`bridge/hermes_desk/humanize.py`, деталь из поля `context` события `tool.start`), строка до 3072 байт. Уровень микрофона прошивка считает сама (`audio_level` в `audio_logic.c`, `audio_io_mic_level`).
+- Мост следит за всеми видимыми сессиями (до 4): `session.resume` на одном соединении подписывает сразу на несколько сессий (проверено: события первой сессии идут и после resume других). Фокус (`choose_session`: идущая, иначе свежая; статус хода в `active_list` - `working`) получает голос и тап; остальные - строки списка. Сессии без названия подписаны первой фразой пользователя из истории.
+
 ## Что осталось
-1. Добиться срабатывания wake word с микрофона платы; русское «Эй, Гермес» может не работать на английской встроенной модели.
+1. Проверить «Эй, Гермес» вживую (мост запускает человек, ухо Hermes выключено, `/voice on`); записать живые фикстуры `stop_ru.wav`/`speech_ru.wav`.
 2. Сделать «Динамики (Hermes Desk)» устройством вывода (озвучка Hermes идёт на устройство по умолчанию).
 3. Замерить эхо динамик-микрофон и решить, нужен ли AEC; проверить стоп-фразу «Гермес, стоп» (Vosk) на живых записях.
 4. Автозапуск моста (`hermes_desk.install`, после согласия пользователя).

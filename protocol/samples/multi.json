@@ -1,0 +1,60 @@
+{
+ "v": 1,
+ "state": "working",
+ "ctx": {
+  "used": 114000,
+  "max": 200000,
+  "pct": 57
+ },
+ "task": "найди, почему падает деплой",
+ "feed": [
+  {
+   "s": "ok",
+   "tool": "Команда",
+   "text": "git log -5"
+  },
+  {
+   "s": "ok",
+   "tool": "Читаю файл",
+   "text": "deploy.yml"
+  },
+  {
+   "s": "ok",
+   "tool": "Ищу в файлах",
+   "text": "\"healthcheck\""
+  },
+  {
+   "s": "run",
+   "tool": "Команда",
+   "text": "docker compose logs api"
+  }
+ ],
+ "step": 4,
+ "elapsed": 72,
+ "text": "",
+ "last": "",
+ "title": "Почему падает деплой",
+ "sess": [
+  {
+   "t": "Почему падает деплой",
+   "s": "working",
+   "a": "Команда",
+   "n": 4,
+   "sel": true
+  },
+  {
+   "t": "Вопрос от Йонатана",
+   "s": "idle",
+   "a": "",
+   "n": 0,
+   "sel": false
+  },
+  {
+   "t": "Обзор Hetzner",
+   "s": "working",
+   "a": "Ищу в сети",
+   "n": 3,
+   "sel": false
+  }
+ ]
+}

@@ -13,12 +13,16 @@ STATES = ("idle", "listening", "working", "speaking", "stopped", "error")
 FEED_STATUSES = ("ok", "err", "run")
 
 TASK_MAX = 31
-TOOL_MAX = 10
+TITLE_MAX = 32
+TOOL_MAX = 16                  # действие человеческим языком: «Правлю файл»
 FEED_TEXT_MAX = 28
+SESS_MAX = 4
+SESS_TITLE_MAX = 20
+SESS_ACT_MAX = 16
 TEXT_MAX = 240
 LAST_MAX = 30
 FEED_MAX = 5
-LINE_MAX = 2048
+LINE_MAX = 3072
 
 _EXTRA = "«»…—№"
 _SPACE = re.compile(r"\s+")
@@ -55,6 +59,16 @@ class Ctx:
 
 
 @dataclass
+class SessionRow:
+    """Строка списка сессий: название, состояние, текущее действие, номер шага, выбрана ли (её показывает экран)."""
+    title: str
+    state: str = "idle"
+    act: str = ""
+    step: int = 0
+    sel: bool = False
+
+
+@dataclass
 class Snapshot:
     state: str = "idle"
     ctx: Ctx | None = None
@@ -64,6 +78,8 @@ class Snapshot:
     elapsed: int = 0
     text: str = ""
     last: str = ""
+    title: str = ""
+    sess: list[SessionRow] = field(default_factory=list)
 
     def to_dict(self) -> dict:
         if self.state not in STATES:
@@ -84,6 +100,10 @@ class Snapshot:
             "elapsed": max(0, int(self.elapsed)),
             "text": clean(self.text, TEXT_MAX),
             "last": clean(self.last, LAST_MAX),
+            "title": clean(self.title, TITLE_MAX),
+            "sess": [{"t": clean(row.title, SESS_TITLE_MAX), "s": row.state if row.state in STATES else "idle",
+                      "a": clean(row.act, SESS_ACT_MAX), "n": max(0, int(row.step)), "sel": bool(row.sel)}
+                     for row in self.sess[:SESS_MAX]],
         }
 
     def to_line(self) -> bytes:
@@ -103,4 +123,7 @@ def from_dict(data: dict) -> Snapshot:
         elapsed=data.get("elapsed", 0),
         text=data.get("text", ""),
         last=data.get("last", ""),
+        title=data.get("title", ""),
+        sess=[SessionRow(r.get("t", ""), r.get("s", "idle"), r.get("a", ""), r.get("n", 0), bool(r.get("sel")))
+              for r in data.get("sess", []) if isinstance(r, dict)],
     )

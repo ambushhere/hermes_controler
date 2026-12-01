@@ -23,10 +23,9 @@ MODEL_URL = f"https://alphacephei.com/vosk/models/{MODEL_NAME}.zip"
 STARTUP_NAME = "HermesDesk.vbs"
 
 HERMES_SETTINGS = [
-    ("wake_word.enabled", "true"),
-    ("wake_word.surface", "gui"),
-    ("wake_word.input_device", "Hermes Desk"),
-    ("wake_word.start_new_session", "false"),
+    # «Эй, Гермес» слушает мост (Vosk, русский). Встроенный wake word Hermes понимает только английское
+    # «hey hermes» и, пока включён, держит микрофон: voice.record от моста получает busy (wake_owned).
+    ("wake_word.enabled", "false"),
     ("tts.provider", "edge"),
     ("tts.edge.voice", "ru-RU-DmitryNeural"),
 ]
@@ -67,18 +66,33 @@ def restore_hermes(hermes_home: Path) -> bool:
     return True
 
 
-def write_startup_script(startup_dir: Path, python: Path, bridge_dir: Path) -> Path:
-    """Скрипт автозапуска: мост стартует вместе с Windows без окна консоли."""
-    startup_dir = Path(startup_dir)
-    startup_dir.mkdir(parents=True, exist_ok=True)
-    path = startup_dir / STARTUP_NAME
-    pythonw = python.with_name("pythonw.exe") if python.with_name("pythonw.exe").exists() else python
-    path.write_text(
-        'Set sh = CreateObject("WScript.Shell")\r\n'
-        f'sh.CurrentDirectory = "{bridge_dir}"\r\n'
-        f'sh.Run """{pythonw}"" -m hermes_desk.app", 0, False\r\n',
-        encoding="utf-8")
-    return path
+TASK_NAME = "HermesDesk"
+
+
+def logon_task_script(python: Path, bridge_dir: Path) -> str:
+    """PowerShell, регистрирующий задачу планировщика «при входе в систему».
+
+    Мост запускается как `conhost.exe --headless python.exe -m hermes_desk.app`: у процесса есть консоль,
+    но нет окна. Под pythonw.exe и под скриптом автозагрузки WScript (Run ..., 0 и 7) PortAudio получал
+    `MME error 11` на любом микрофоне, а запуск из планировщика с консолью открывает его (проверено 2026-12-01)."""
+    arg = f'--headless "{python}" -m hermes_desk.app'.replace("'", "''")
+    return (
+        f"$a = New-ScheduledTaskAction -Execute 'conhost.exe' -Argument '{arg}' -WorkingDirectory '{bridge_dir}'\n"
+        "$t = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME\n"
+        "$s = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries "
+        "-ExecutionTimeLimit ([TimeSpan]::Zero)\n"
+        f"Register-ScheduledTask -TaskName '{TASK_NAME}' -Action $a -Trigger $t -Settings $s -Force | Out-Null\n")
+
+
+def register_logon_task(python: Path, bridge_dir: Path, run=subprocess.run) -> None:
+    run(["powershell", "-NoProfile", "-Command", logon_task_script(python, bridge_dir)], check=True)
+    (startup_dir() / STARTUP_NAME).unlink(missing_ok=True)    # старый автозапуск через WScript: два моста делили бы COM-порт
+
+
+def unregister_logon_task(run=subprocess.run) -> None:
+    run(["powershell", "-NoProfile", "-Command",
+         f"Unregister-ScheduledTask -TaskName '{TASK_NAME}' -Confirm:$false -ErrorAction SilentlyContinue"], check=False)
+    (startup_dir() / STARTUP_NAME).unlink(missing_ok=True)
 
 
 def download_model(target: Path | None = None) -> Path:
@@ -87,7 +101,7 @@ def download_model(target: Path | None = None) -> Path:
         return target
     target.parent.mkdir(parents=True, exist_ok=True)
     archive = target.parent / (MODEL_NAME + ".zip")
-    print(f"Скачиваю модель распознавания стоп-фразы (~45 МБ): {MODEL_URL}")
+    print(f"Скачиваю модель распознавания русских фраз (~45 МБ): {MODEL_URL}")
     urllib.request.urlretrieve(MODEL_URL, archive)
     with zipfile.ZipFile(archive) as zf:
         zf.extractall(target.parent)
@@ -107,16 +121,16 @@ def main() -> None:
     hermes_home = Path.home() / ".hermes"
     if args.uninstall:
         restored = restore_hermes(hermes_home)
-        (startup_dir() / STARTUP_NAME).unlink(missing_ok=True)
+        unregister_logon_task()
         print("Конфиг Hermes возвращён." if restored else "Копии конфига нет — конфиг Hermes не менялся.")
         print("Автозапуск убран.")
         return
     configure_hermes(hermes_home)
-    print("Hermes настроен: ключевая фраза слушает микрофон «Hermes Desk», разговор продолжается в открытой сессии.")
+    print("Hermes настроен: встроенный wake word выключен, «Эй, Гермес» слушает мост на микрофоне «Hermes Desk».")
     if not args.no_model:
         download_model()
-    script = write_startup_script(startup_dir(), Path(sys.executable), Path(__file__).resolve().parents[1])
-    print(f"Автозапуск: {script}")
+    register_logon_task(Path(sys.executable), Path(__file__).resolve().parents[1])
+    print(f"Автозапуск: задача планировщика «{TASK_NAME}» при входе в Windows")
     print("\nОсталось вручную (один раз): Параметры Windows → Система → Звук → Микшер громкости →\n"
           "приложение Hermes → устройство вывода и ввода «Hermes Desk».")
     if sys.platform == "win32":

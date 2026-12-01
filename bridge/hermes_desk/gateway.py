@@ -5,8 +5,10 @@
 Мост работает в своём venv (Python той же версии 3.11, что у Hermes) и только читает
 исходники и пакеты Hermes через sys.path; код и окружение Hermes не изменяются.
 
-Мост только смотрит (session.active_list, session.resume) и умеет две команды:
-session.interrupt и voice.record. Сессий он не создаёт и текст в разговор не отправляет.
+Мост смотрит (session.active_list, session.resume) и умеет команды: session.interrupt,
+voice.record (при отказе 4015 сам включает голос через slash.exec "/voice on") и prompt.submit. Сессий он не создаёт. Текст в разговор отправляет только один: то,
+что Hermes распознал по voice.record, запрошенному самим мостом (voice.transcript приходит тому,
+кто начал запись, а не окну Desktop, поэтому отправить его больше некому).
 """
 from __future__ import annotations
 
@@ -20,8 +22,10 @@ from typing import Callable
 log = logging.getLogger(__name__)
 
 POLL_S = 3
+WATCH_MAX = 4                              # за сколькими сессиями следить сразу (список на экране)
 BACKOFF = (1, 2, 4, 8, 16, 30)
 AMBIENT_PREFIXES = ("voice.", "wake.")     # голосовые события приходят без session_id
+RECORDING, VOICE_OFF, BUSY, NO_SESSION, FAILED = "recording", "voice_off", "busy", "no_session", "failed"
 
 
 def hermes_src() -> Path:
@@ -40,18 +44,35 @@ def _hermes_connect():
     return connect_gateway()
 
 
-def choose_session(sessions: list[dict]) -> str | None:
-    """Сессия, за которой следить: идущая сейчас, иначе с самой свежей активностью; не api_server."""
+def _busy(session: dict) -> bool:
+    return session.get("status") in ("running", "working")
+
+
+def visible_sessions(sessions: list[dict], limit: int = WATCH_MAX) -> list[dict]:
+    """Сессии для экрана: свои (не api_server), сначала идущие, затем по свежести активности."""
     mine = [s for s in sessions if isinstance(s, dict) and s.get("id") and s.get("source") != "api_server"]
-    if not mine:
-        return None
-    best = max(mine, key=lambda s: (s.get("status") == "running", _activity(s)))
-    return best["id"]
+    return sorted(mine, key=lambda s: (_busy(s), _activity(s)), reverse=True)[:limit]
+
+
+def choose_session(sessions: list[dict]) -> str | None:
+    """Сессия в фокусе (её подробности на экране, в неё идёт голос): идущая сейчас, иначе самая свежая."""
+    rows = visible_sessions(sessions, 1)
+    return rows[0]["id"] if rows else None
 
 
 def _activity(session: dict) -> float:
     value = session.get("last_active")
     return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else 0.0
+
+
+def first_prompt(result) -> str:
+    """Первая фраза пользователя из истории session.resume: подпись для сессии без названия."""
+    messages = result.get("messages") if isinstance(result, dict) else None
+    for message in messages or []:
+        if isinstance(message, dict) and message.get("role") == "user" and isinstance(message.get("content"), str):
+            if message["content"].strip():
+                return message["content"].strip()
+    return ""
 
 
 def _generation(frame) -> int | None:
@@ -62,8 +83,14 @@ def _generation(frame) -> int | None:
 class Gateway:
     def __init__(self, on_event: Callable[[str, dict], None], on_status: Callable[[bool], None],
                  on_session: Callable[[str], None] | None = None,
-                 connect: Callable[[], object] = _hermes_connect, sleep=asyncio.sleep):
+                 connect: Callable[[], object] = _hermes_connect, sleep=asyncio.sleep,
+                 on_listing: Callable[[list[dict]], None] | None = None,
+                 on_other: Callable[[str, str, dict], None] | None = None):
         self.on_event = on_event
+        self.on_listing = on_listing or (lambda rows: None)     # список сессий для экрана, на каждом опросе
+        self.on_other = on_other                                # события остальных видимых сессий: (sid, kind, payload)
+        self._watched: set[str] = set()                         # сессии, на которые подписано текущее соединение
+        self.prompts: dict[str, str] = {}                       # первая фраза пользователя по сессиям
         self.on_status = on_status
         self.on_session = on_session or (lambda sid: None)
         self._connect = connect
@@ -79,8 +106,41 @@ class Gateway:
         extra = {} if self.generation is None else {"execution_generation": self.generation}
         return await self._control("session.interrupt", **extra)
 
-    async def record(self) -> bool:
-        return await self._control("voice.record", action="start")
+    async def record(self) -> str:
+        """Начать запись голоса в Hermes. RECORDING или причина отказа (VOICE_OFF, BUSY, NO_SESSION, FAILED)."""
+        if self._client is None or self.session_id is None:
+            return NO_SESSION
+        status = await self._record_once()
+        if status == VOICE_OFF and await self._voice_on():   # голос в сессии выключен: включить, как /voice on
+            status = await self._record_once()
+        return status
+
+    async def _voice_on(self) -> bool:
+        """Включить голосовой режим сессии той же командой, что набирает пользователь (`/voice on`)."""
+        try:
+            await self._client.rpc("slash.exec", session_id=self.session_id, command="/voice on")
+            log.info("voice mode enabled in %s", self.session_id)
+            return True
+        except Exception as exc:  # noqa: BLE001
+            log.warning("/voice on refused: %s (code %s)", exc, getattr(exc, "code", None))
+            return False
+
+    async def _record_once(self) -> str:
+        try:
+            result = await self._client.rpc("voice.record", session_id=self.session_id, action="start")
+        except Exception as exc:  # noqa: BLE001 - отказ шлюза не должен ронять мост
+            code = getattr(exc, "code", None)
+            log.warning("voice.record refused: %s (code %s)", exc, code)
+            return VOICE_OFF if code == 4015 else FAILED
+        status = result.get("status") if isinstance(result, dict) else None
+        if status == "busy":                              # микрофон держит ухо Hermes или другая запись
+            log.warning("voice.record busy: %s", result)
+            return BUSY
+        return RECORDING
+
+    async def submit(self, text: str) -> bool:
+        """Отправить распознанную фразу в сессию как голосовой ход (так же делает Hermes Desktop)."""
+        return await self._control("prompt.submit", text=text, voice_turn=True)
 
     async def _control(self, method: str, **params) -> bool:
         client, sid = self._client, self.session_id
@@ -100,6 +160,7 @@ class Gateway:
             try:
                 async with self._connect() as client:
                     self._client, self.session_id, self.generation = client, None, None
+                    self._watched = set()
                     await self._poll(client)          # соединение считается здоровым после первого удачного обмена
                     attempt = 0
                     self._set_status(True)
@@ -137,18 +198,35 @@ class Gateway:
 
     async def _poll(self, client) -> None:
         listing = await client.rpc("session.active_list")
-        target = choose_session(listing.get("sessions") or [])
-        if target is None or target == self.session_id:
+        sessions = listing.get("sessions") or []
+        rows = visible_sessions(sessions)
+        self.on_listing(rows)
+        target = choose_session(sessions)
+        if target is not None and target != self.session_id:
+            reattach = target == self._last_session           # вернулись к той же сессии после обрыва
+            result = await client.rpc("session.resume", session_id=target)
+            self._remember(target, result)
+            self.session_id = self._last_session = target
+            self.generation = _generation(result)
+            log.info("attached to session %s", target)
+            self.on_session(target)
+            running = bool(isinstance(result, dict) and result.get("running"))
+            if running or reattach:                           # пока связи не было, ход мог начаться или кончиться
+                self.on_event("bridge.sync", {"running": running})
+        if self.on_other is None:
             return
-        reattach = target == self._last_session           # вернулись к той же сессии после обрыва
-        result = await client.rpc("session.resume", session_id=target)
-        self.session_id = self._last_session = target
-        self.generation = _generation(result)
-        log.info("attached to session %s", target)
-        self.on_session(target)
-        running = bool(isinstance(result, dict) and result.get("running"))
-        if running or reattach:                           # пока связи не было, ход мог начаться или кончиться
-            self.on_event("bridge.sync", {"running": running})
+        for row in rows:                                      # подписка на остальные сессии из списка на экране
+            sid = row["id"]
+            if sid in self._watched:
+                continue
+            result = await client.rpc("session.resume", session_id=sid)
+            self._remember(sid, result)
+            self.on_other(sid, "bridge.sync", {"running": bool(isinstance(result, dict) and result.get("running"))})
+
+    def _remember(self, sid: str, result) -> None:
+        self._watched.add(sid)
+        if prompt := first_prompt(result):
+            self.prompts[sid] = prompt
 
     async def _pump(self, client) -> None:
         while True:
@@ -164,8 +242,10 @@ class Gateway:
             if sid == self.session_id and _generation(params) is not None:
                 self.generation = _generation(params)
             payload = params.get("payload") if isinstance(params.get("payload"), dict) else {}
-            if sid == self.session_id or (not sid and kind.startswith(AMBIENT_PREFIXES)):
-                try:
+            try:
+                if sid == self.session_id or (not sid and kind.startswith(AMBIENT_PREFIXES)):
                     self.on_event(kind, payload)
-                except Exception:  # noqa: BLE001
-                    log.exception("event handler failed for %s", kind)
+                elif sid in self._watched and self.on_other is not None:
+                    self.on_other(sid, kind, payload)
+            except Exception:  # noqa: BLE001
+                log.exception("event handler failed for %s", kind)

@@ -1,7 +1,7 @@
 import asyncio
 from contextlib import asynccontextmanager
 
-from hermes_desk.gateway import Gateway, choose_session
+from hermes_desk.gateway import BUSY, FAILED, NO_SESSION, RECORDING, VOICE_OFF, Gateway, choose_session
 
 
 def sess(sid, last_active, source="local", status="idle"):
@@ -16,8 +16,9 @@ def event(kind, sid, payload=None, generation=None):
 
 
 class FakeClient:
-    def __init__(self, sessions, resume_running=False, fail=(), generation=None):
+    def __init__(self, sessions, resume_running=False, fail=(), generation=None, replies=None):
         self.sessions = sessions
+        self.replies = dict(replies or {})       # method -> готовый ответ или исключение
         self.generation = generation
         self.resume_running = resume_running
         self.fail = set(fail)
@@ -28,6 +29,13 @@ class FakeClient:
         self.calls.append((method, params))
         if method in self.fail:
             raise ValueError("request_failed")
+        if method in self.replies:
+            reply = self.replies[method]
+            if isinstance(reply, list):             # список: ответы по очереди, последний повторяется
+                reply = reply.pop(0) if len(reply) > 1 else reply[0]
+            if isinstance(reply, Exception):
+                raise reply
+            return reply
         if method == "session.active_list":
             return {"sessions": list(self.sessions)}
         if method == "session.resume":
@@ -155,7 +163,7 @@ async def test_interrupt_and_record_send_expected_calls():
     for _ in range(200):
         await asyncio.sleep(0)
     assert await rig.gw.interrupt() is True
-    assert await rig.gw.record() is True
+    assert await rig.gw.record() == RECORDING
     task.cancel()
     await asyncio.gather(task, return_exceptions=True)
     assert ("session.interrupt", {"session_id": "a"}) in client.calls
@@ -197,7 +205,7 @@ async def test_control_calls_fail_softly():
     task = asyncio.create_task(rig.gw.run())
     for _ in range(200):
         await asyncio.sleep(0)
-    assert await rig.gw.record() is False and await rig.gw.interrupt() is False
+    assert await rig.gw.record() == FAILED and await rig.gw.interrupt() is False
     assert not task.done()                       # отказ шлюза не роняет мост
     task.cancel()
     await asyncio.gather(task, return_exceptions=True)
@@ -205,7 +213,7 @@ async def test_control_calls_fail_softly():
 
 async def test_control_without_session_is_noop():
     gw = Gateway(lambda *a: None, lambda ok: None)
-    assert await gw.interrupt() is False and await gw.record() is False
+    assert await gw.interrupt() is False and await gw.record() == NO_SESSION and await gw.submit("x") is False
 
 
 async def test_never_creates_session():
@@ -233,3 +241,93 @@ async def test_backoff_keeps_growing_when_session_rpcs_fail():
 def test_choose_survives_odd_last_active():
     listing = [sess("a", "yesterday"), sess("b", 5), sess("c", None)]
     assert choose_session(listing) == "b"
+
+
+class RpcError(Exception):
+    def __init__(self, message, code):
+        super().__init__(message)
+        self.code = code
+
+
+async def _attached(client):
+    rig = Rig([client])
+    task = asyncio.create_task(rig.gw.run())
+    for _ in range(200):
+        await asyncio.sleep(0)
+    return rig, task
+
+
+async def _done(task):
+    task.cancel()
+    await asyncio.gather(task, return_exceptions=True)
+
+
+async def test_record_reports_voice_off_on_4015():
+    client = FakeClient([sess("a", 10)], replies={"voice.record": RpcError("voice mode is off", 4015)})
+    rig, task = await _attached(client)
+    assert await rig.gw.record() == VOICE_OFF          # /voice on не помог - честно сообщаем
+    await _done(task)
+
+
+async def test_record_turns_voice_on_and_retries():
+    client = FakeClient([sess("a", 10)], replies={"voice.record": [RpcError("voice mode is off", 4015), {"status": "recording"}]})
+    rig, task = await _attached(client)
+    assert await rig.gw.record() == RECORDING
+    assert ("slash.exec", {"session_id": "a", "command": "/voice on"}) in client.calls
+    assert client.methods()[-3:] == ["voice.record", "slash.exec", "voice.record"]
+    await _done(task)
+
+
+def test_choose_prefers_working_session():
+    listing = [sess("a", 5) | {"status": "working"}, sess("b", 50) | {"status": "idle"}]
+    assert choose_session(listing) == "a"
+
+
+async def test_record_reports_busy_when_wake_owns_mic():
+    # Hermes отвечает {"status": "busy", "reason": "wake_owned"}, пока ухо Desktop держит микрофон
+    client = FakeClient([sess("a", 10)], replies={"voice.record": {"status": "busy", "reason": "wake_owned"}})
+    rig, task = await _attached(client)
+    assert await rig.gw.record() == BUSY
+    await _done(task)
+
+
+async def test_submit_sends_voice_turn_to_attached_session():
+    client = FakeClient([sess("a", 10)])
+    rig, task = await _attached(client)
+    assert await rig.gw.submit("открой почту") is True
+    await _done(task)
+    assert ("prompt.submit", {"session_id": "a", "text": "открой почту", "voice_turn": True}) in client.calls
+
+
+async def test_watches_other_visible_sessions_and_routes_their_events():
+    client = FakeClient([sess("a", 30), sess("b", 20), sess("c", 10), sess("api", 99, source="api_server")])
+    others, listings = [], []
+    rig = Rig([client])
+    rig.gw.on_other = lambda sid, kind, payload: others.append((sid, kind))
+    rig.gw.on_listing = listings.append
+    task = asyncio.create_task(rig.gw.run())
+    for _ in range(300):
+        await asyncio.sleep(0)
+    resumed = [p["session_id"] for m, p in client.calls if m == "session.resume"]
+    assert resumed[0] == "a" and sorted(resumed) == ["a", "b", "c"]      # фокус первым, api_server не трогаем
+    assert [r["id"] for r in listings[-1]] == ["a", "b", "c"]
+    await client.events.put(event("tool.start", "b", {"name": "read_file"}))
+    await client.events.put(event("tool.start", "a", {"name": "terminal"}))
+    for _ in range(100):
+        await asyncio.sleep(0)
+    assert ("b", "tool.start") in others and ("a", "tool.start") not in others
+    assert ("tool.start", {"name": "terminal"}) in rig.events                  # события фокуса идут как раньше
+    await _done(task)
+
+
+async def test_without_on_other_only_focus_is_resumed():
+    client = FakeClient([sess("a", 30), sess("b", 20)])
+    rig = Rig([client])
+    await rig.run_until(lambda: client.methods().count("session.active_list") >= 3)
+    assert [p["session_id"] for m, p in client.calls if m == "session.resume"] == ["a"]
+
+
+def test_first_prompt_from_resume_history():
+    from hermes_desk.gateway import first_prompt
+    assert first_prompt({"messages": [{"role": "assistant", "content": "x"}, {"role": "user", "content": " почини экран "}]}) == "почини экран"
+    assert first_prompt({"messages": []}) == "" and first_prompt(None) == ""

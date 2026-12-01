@@ -1,0 +1,126 @@
+<!doctype html>
+<html lang="ru"><head><meta charset="utf-8">
+<style>
+  .wrap{display:flex;flex-wrap:wrap;gap:18px;align-items:flex-start}
+  .col{display:flex;flex-direction:column;gap:8px}
+  .col h3{font-size:14px;margin:0;color:var(--foreground)}
+  .col p{font-size:12px;margin:0;color:var(--muted-foreground);max-width:448px;line-height:1.4}
+  .dev{background:#d9d9d9;border-radius:22px;padding:14px;width:max-content}
+  .bez{background:#111;border-radius:12px;padding:12px}
+  canvas{display:block;border-radius:2px}
+  .bar{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:12px}
+  .bar button{font-size:12px;padding:5px 10px;border-radius:6px;border:1px solid var(--border);background:transparent;color:var(--foreground);cursor:pointer}
+  .bar button.on{background:var(--accent);color:#000;border-color:var(--accent)}
+  .note{font-size:12px;color:var(--muted-foreground);margin-top:10px;max-width:900px}
+</style></head><body>
+<div class="bar" id="bar"></div>
+<div class="wrap">
+  <div class="col"><h3>A · «Живой орб»</h3><p>Один крупный анимированный персонаж. По нему видно состояние с другого конца стола. Сессии показаны точками сверху, свайп переключает.</p><div class="dev"><div class="bez"><canvas id="a"></canvas></div></div></div>
+  <div class="col"><h3>B · «Диспетчер»</h3><p>Все сессии одновременно: у каждой своя строка, статус, текущее действие и прогресс. Выбранная сессия развёрнута сверху, рядом маленький анимированный индикатор.</p><div class="dev"><div class="bez"><canvas id="b"></canvas></div></div></div>
+</div>
+<div class="note">Экран 320×240 (CoreS3 SE). Анимации те, что реально тянет LVGL на ESP32-S3: дуги, круги, полосы, плавная прозрачность. Уровень микрофона на «слушаю» живой: плата сама считает громкость своего микрофона. Вместо сырых команд экран показывает человеческое действие («Правлю файл · ui.c»).</div>
+<script>
+const W=320,H=240,BG="#07120d",G="#5dffa0",DIM="#3aa56a",LT="#d8ffe8",AM="#ffc45d",TR="#143024";
+const STATES=[["idle","готов"],["listening","слушаю"],["working","работаю"],["speaking","говорю"],["multi","3 сессии"]];
+let st="working",t0=performance.now();
+const bar=document.getElementById("bar");
+STATES.forEach(([k,n])=>{const b=document.createElement("button");b.textContent=n;b.onclick=()=>{st=k;t0=performance.now();[...bar.children].forEach(x=>x.classList.toggle("on",x===b))};if(k===st)b.classList.add("on");bar.appendChild(b)});
+const SESS=[
+ {title:"Hermes Desk: экран",st:"working",act:"Правлю файл",det:"firmware/main/ui.c",step:7,el:134,ctx:16},
+ {title:"Вопрос от Йонатана",st:"idle",act:"ждёт тебя",det:"16 сообщений",step:0,el:0,ctx:4},
+ {title:"Обзор Hetzner",st:"working",act:"Ищу в сети",det:"AX41 ECC price",step:3,el:41,ctx:31}];
+const FEED=[["ok","Читаю файл","ui.c"],["ok","Ищу в коде","lv_arc"],["ok","Запускаю код","pytest · 155 ok"],["run","Правлю файл","ui.c"]];
+function setup(id){const c=document.getElementById(id),s=Math.max(1,Math.min(1.4,(document.body.clientWidth-80)/2/W));c.width=W;c.height=H;c.style.width=W*s+"px";c.style.height=H*s+"px";return c.getContext("2d")}
+let A=setup("a"),B=setup("b");
+addEventListener("resize",()=>{A=setup("a");B=setup("b")});
+const F=(px,b)=>(b?"bold ":"")+px+'px "DejaVu Sans Mono",Consolas,monospace';
+function txt(c,s,x,y,col,px=12,b=false,al="left"){c.font=F(px,b);c.fillStyle=col;c.textAlign=al;c.textBaseline="top";c.fillText(s,x,y)}
+function clip(c,s,w,px=12,b=false){c.font=F(px,b);if(c.measureText(s).width<=w)return s;while(s&&c.measureText(s+"…").width>w)s=s.slice(0,-1);return s+"…"}
+function circ(c,x,y,r,col,a=1,fill=true,lw=2){c.globalAlpha=a;c.beginPath();c.arc(x,y,Math.max(0,r),0,7);if(fill){c.fillStyle=col;c.fill()}else{c.strokeStyle=col;c.lineWidth=lw;c.stroke()}c.globalAlpha=1}
+function arc(c,x,y,r,a0,a1,col,lw){c.beginPath();c.arc(x,y,r,a0,a1);c.strokeStyle=col;c.lineWidth=lw;c.lineCap="round";c.stroke()}
+function mic(t){return .35+.65*Math.abs(Math.sin(t*3.1)*Math.sin(t*1.7+1)*Math.sin(t*5.3+2))}
+const mmss=s=>String(s/60|0).padStart(2,"0")+":"+String(s%60).padStart(2,"0");
+function ctxbar(c,x,y,w,p){c.fillStyle=TR;c.fillRect(x,y,w,4);c.fillStyle=p>=80?AM:G;c.fillRect(x,y,w*p/100,4)}
+
+function drawA(c,t){
+  c.fillStyle=BG;c.fillRect(0,0,W,H);
+  const s=st==="multi"?"working":st, S=SESS[0], cx=160, cy=96;
+  SESS.forEach((q,i)=>{const x=160+(i-1)*14;const on=i===0;const col=q.st==="working"?G:DIM;
+    if(q.st==="working"&&!on){circ(c,x,14,3+2*Math.abs(Math.sin(t*3+i)),col,.35)}circ(c,x,14,on?4:3,col,on?1:.7)});
+  if(s==="idle"){
+    const br=.5+.5*Math.sin(t*1.6);
+    for(let k=3;k>0;k--)circ(c,cx,cy,30+k*8+br*4,G,.06*k);
+    circ(c,cx,cy,30+br*3,G,.9);
+    circ(c,cx-9,cy-4,4,BG);circ(c,cx+9,cy-4,4,BG);
+    if((t%4)<.12){c.fillStyle=G;c.fillRect(cx-14,cy-8,28,8)}
+    txt(c,"скажи «Эй, Гермес»",cx,150,LT,12,false,"center");
+    txt(c,"или коснись экрана",cx,168,DIM,11,false,"center");
+    txt(c,"последнее: ответил за 0:42 · 5 шагов",cx,216,DIM,11,false,"center");
+  }
+  if(s==="listening"){
+    const m=mic(t);
+    for(let k=0;k<3;k++){const p=((t*.9+k/3)%1);circ(c,cx,cy,28+p*52,G,(1-p)*.5,false,2)}
+    circ(c,cx,cy,26+m*10,G,1);
+    for(let i=0;i<5;i++){const h=6+18*mic(t+i*.37);c.fillStyle=BG;c.fillRect(cx-16+i*7,cy-h/2,4,h)}
+    txt(c,"СЛУШАЮ",cx,150,G,14,true,"center");
+    txt(c,"«открой последний коммит и расскажи,",cx,174,LT,12,false,"center");
+    txt(c,"что в нём поменялось»",cx,190,LT,12,false,"center");
+  }
+  if(s==="working"){
+    circ(c,cx,cy,44,TR,1,false,6);
+    const a=t*2.4;arc(c,cx,cy,44,a,a+1.6,G,6);arc(c,cx,cy,44,a+3.14,a+3.6,DIM,6);
+    circ(c,cx,cy,30+2*Math.sin(t*4),G,.12);
+    txt(c,String(S.step),cx,cy-14,G,24,true,"center");txt(c,"шаг",cx,cy+12,DIM,11,false,"center");
+    txt(c,S.act,cx,152,LT,14,true,"center");
+    txt(c,clip(c,S.det,280,12),cx,172,DIM,12,false,"center");
+    txt(c,clip(c,S.title,200,11),12,212,DIM,11);txt(c,mmss(S.el+((t|0)%60)),308,212,DIM,11,false,"right");
+    ctxbar(c,12,230,296,S.ctx);
+  }
+  if(s==="speaking"){
+    for(let i=0;i<9;i++){const h=8+44*Math.abs(Math.sin(t*6+i*.8)*Math.cos(t*2.3+i));c.fillStyle=G;c.globalAlpha=.4+.6*(h/52);c.fillRect(cx-52+i*12,cy-h/2,7,h)}c.globalAlpha=1;
+    txt(c,"ГОВОРЮ",cx,150,G,14,true,"center");
+    txt(c,"В коммите поменялся экран: теперь",cx,174,LT,12,false,"center");
+    txt(c,"видно все сессии и анимацию…",cx,190,LT,12,false,"center");
+    txt(c,"«Гермес, стоп» — прервать",cx,216,DIM,11,false,"center");
+  }
+  if(st==="multi"){c.fillStyle="#0c2a1c";c.fillRect(0,200,W,40);
+    spinner(c,22,220,t,G);txt(c,"Обзор Hetzner · Ищу в сети · 3",38,214,LT,11);txt(c,"›",308,212,DIM,14,true,"right")}
+}
+function spinner(c,x,y,t,col){for(let i=0;i<8;i++){const a=i/8*6.283+t*5;circ(c,x+Math.cos(a)*7,y+Math.sin(a)*7,1.6,col,.1+.9*i/8)}}
+function drawB(c,t){
+  c.fillStyle=BG;c.fillRect(0,0,W,H);
+  const s=st==="multi"?"working":st, S=SESS[0];
+  const col=s==="idle"?DIM:G;
+  if(s==="working")spinner(c,18,16,t,G);
+  else if(s==="listening"){const m=mic(t);circ(c,18,16,4+m*5,G,.3);circ(c,18,16,4,G)}
+  else if(s==="speaking"){for(let i=0;i<3;i++){const h=4+10*Math.abs(Math.sin(t*7+i));c.fillStyle=G;c.fillRect(12+i*5,16-h/2,3,h)}}
+  else circ(c,18,16,4+Math.sin(t*1.6),DIM);
+  txt(c,{idle:"ГОТОВ",listening:"СЛУШАЮ",working:"РАБОТАЮ",speaking:"ГОВОРЮ"}[s],32,9,col,14,true);
+  txt(c,s==="idle"?"контекст "+S.ctx+"%":mmss(S.el+((t|0)%60))+" · шаг "+S.step,308,10,DIM,11,false,"right");
+  txt(c,clip(c,S.title,296,12,true),12,30,LT,12,true);
+  ctxbar(c,12,47,296,S.ctx);
+  let y=58;
+  if(s==="working"){
+    FEED.forEach(([k,a,d],i)=>{const run=k==="run";const yy=y+i*17;
+      if(run){c.globalAlpha=.25+.15*Math.sin(t*4);c.fillStyle=G;c.fillRect(8,yy-2,304,16);c.globalAlpha=1}
+      txt(c,run?"›":"✓",14,yy,run?G:DIM,12,true);txt(c,a,28,yy,run?LT:DIM,12,run);txt(c,clip(c,d,150,11),308,yy+1,DIM,11,false,"right")});
+    y+=FEED.length*17+4;
+  } else if(s==="listening"){
+    for(let i=0;i<24;i++){const h=4+30*mic(t+i*.21);c.fillStyle=G;c.globalAlpha=.5+.5*h/34;c.fillRect(16+i*12.2,80-h/2,7,h)}c.globalAlpha=1;
+    txt(c,clip(c,"«открой последний коммит и расскажи»",296,12),160,104,LT,12,false,"center");y=126;
+  } else if(s==="speaking"){
+    txt(c,"В коммите поменялся экран: теперь",12,62,LT,12);txt(c,"видно все сессии и анимацию…",12,78,LT,12);
+    const p=(t*.15)%1;c.fillStyle=TR;c.fillRect(12,98,296,3);c.fillStyle=G;c.fillRect(12,98,296*p,3);y=110;
+  } else {
+    txt(c,"скажи «Эй, Гермес» или коснись",160,66,DIM,12,false,"center");y=92;
+  }
+  c.fillStyle=TR;c.fillRect(12,y,296,1);txt(c,"СЕССИИ",12,y+5,DIM,11,true);y+=22;
+  SESS.forEach((q,i)=>{const yy=y+i*20;const sel=i===0;
+    if(sel){c.fillStyle="#0c2a1c";c.fillRect(8,yy-3,304,18)}
+    if(q.st==="working")spinner(c,17,yy+6,t+i,sel?G:DIM);else circ(c,17,yy+6,3,DIM,.6);
+    txt(c,clip(c,q.title,130,11),30,yy,sel?LT:DIM,11);
+    const r=q.st==="working"?q.act+" · "+q.step:q.act;txt(c,clip(c,r,140,11),308,yy,q.st==="working"?G:DIM,11,false,"right")});
+}
+function loop(now){const t=(now-t0)/1000;drawA(A,t);drawB(B,t);requestAnimationFrame(loop)}
+requestAnimationFrame(loop);
+</script></body></html>

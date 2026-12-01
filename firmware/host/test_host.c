@@ -42,7 +42,8 @@ static void test_samples(void) {
 
     s = parse_sample("working");
     CHECK(s.state == ST_WORKING && s.ctx_pct == 57 && s.feed_n == 4 && s.step == 4 && s.elapsed == 72);
-    CHECK(s.feed[3].s == 'r' && strcmp(s.feed[3].tool, "terminal") == 0);
+    CHECK(s.feed[3].s == 'r' && strcmp(s.feed[3].tool, "Команда") == 0);
+    CHECK(strcmp(s.title, "Почему падает деплой") == 0 && s.sess_n == 1 && s.sess[0].sel && s.sess[0].s == ST_WORKING);
     CHECK(strcmp(s.feed[3].text, "docker compose logs api") == 0);
     CHECK(s.feed[0].s == 'o' && strcmp(s.feed[2].text, "\"healthcheck\"") == 0);
     CHECK(strcmp(s.task, "найди, почему падает деплой") == 0);
@@ -54,7 +55,11 @@ static void test_samples(void) {
     s = parse_sample("ctx_warn");
     CHECK(s.state == ST_WORKING && s.ctx_pct == 88 && s.feed_n == 2);
     s = parse_sample("stopped");
-    CHECK(s.state == ST_STOPPED && strstr(s.last, "terminal") != NULL);
+    CHECK(s.state == ST_STOPPED && strstr(s.last, "Команда") != NULL);
+    s = parse_sample("multi");
+    CHECK(s.sess_n == 3 && s.sess[0].sel && !s.sess[1].sel && s.sess[1].s == ST_IDLE && s.sess[1].a[0] == 0);
+    CHECK(s.sess[2].s == ST_WORKING && s.sess[2].n == 3 && strcmp(s.sess[2].a, "Ищу в сети") == 0);
+    CHECK(strcmp(s.sess[2].t, "Обзор Hetzner") == 0);
     s = parse_sample("error");
     CHECK(s.state == ST_ERROR && !s.has_ctx);
 }
@@ -88,6 +93,35 @@ static void test_rejects_bad_input(void) {
     for (int i = 0; i < 200; i++) deep[n++] = '[';
     deep[n] = 0;
     CHECK(!parse(deep, &s));
+}
+
+static void test_audio_level(void) {
+    int16_t z[160] = {0}, loud[160], mid[160];
+    for (int i = 0; i < 160; i++) {
+        loud[i] = (int16_t) (i % 2 ? -30000 : 30000);
+        mid[i] = (int16_t) (i % 2 ? -1000 : 1000);
+    }
+    CHECK(audio_level(z, 160) == 0);
+    CHECK(audio_level(loud, 160) == 100);
+    uint8_t m = audio_level(mid, 160);
+    CHECK(m > 20 && m < 70);                                  /* -30 дБ - середина шкалы */
+    int16_t neg[1] = {-32768};
+    CHECK(audio_level(neg, 1) == 100);                        /* -32768 не переполняет модуль */
+    CHECK(audio_level_smooth(10, 80) == 80);                  /* вверх сразу */
+    CHECK(audio_level_smooth(80, 0) == 60 && audio_level_smooth(1, 0) == 0);   /* вниз плавно, до нуля */
+}
+
+static void test_sessions(void) {
+    hd_snapshot_t s;
+    /* шесть строк -> четыре; незнакомое состояние строки = idle; лишние поля пропускаются */
+    CHECK(parse("{\"v\":1,\"state\":\"idle\",\"sess\":[{\"t\":\"a\",\"s\":\"dancing\",\"x\":[1]},{\"t\":\"b\"},"
+                "{\"t\":\"c\"},{\"t\":\"d\",\"sel\":true,\"n\":-4},{\"t\":\"e\"},{\"t\":\"f\"}]}", &s));
+    CHECK(s.sess_n == 4 && s.sess[0].s == ST_IDLE && s.sess[3].sel && s.sess[3].n == 0 && strcmp(s.sess[3].t, "d") == 0);
+    /* старый снимок без sess и title - пустой список */
+    CHECK(parse("{\"v\":1,\"state\":\"idle\"}", &s));
+    CHECK(s.sess_n == 0 && s.title[0] == 0);
+    CHECK(!parse("{\"v\":1,\"state\":\"idle\",\"sess\":[{\"sel\":1}]}", &s));
+    CHECK(!parse("{\"v\":1,\"state\":\"idle\",\"sess\":{}}", &s));
 }
 
 static void test_limits(void) {
@@ -236,6 +270,8 @@ int main(void) {
     test_samples();
     test_minimal_and_null_ctx();
     test_rejects_bad_input();
+    test_audio_level();
+    test_sessions();
     test_limits();
     test_linebuf();
     test_input();

@@ -10,27 +10,37 @@
  "feed": [
   {
    "s": "ok",
-   "tool": "terminal",
+   "tool": "Команда",
    "text": "git log -5"
   },
   {
    "s": "ok",
-   "tool": "read_file",
+   "tool": "Читаю файл",
    "text": "deploy.yml"
   },
   {
    "s": "ok",
-   "tool": "search",
+   "tool": "Ищу в файлах",
    "text": "\"healthcheck\""
   },
   {
    "s": "run",
-   "tool": "terminal",
+   "tool": "Команда",
    "text": "docker compose logs api"
   }
  ],
  "step": 4,
  "elapsed": 72,
  "text": "",
- "last": ""
+ "last": "",
+ "title": "Почему падает деплой",
+ "sess": [
+  {
+   "t": "Почему падает деплой",
+   "s": "working",
+   "a": "Команда",
+   "n": 4,
+   "sel": true
+  }
+ ]
 }

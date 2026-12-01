@@ -16,13 +16,27 @@ import threading
 import time
 from typing import Callable
 
+from .gateway import BUSY, RECORDING, VOICE_OFF
 from .reducer import Reducer
-from .snapshot import Snapshot
+from .snapshot import SessionRow, Snapshot
+from .stopword import STOP, WAKE
 
 log = logging.getLogger("hermes_desk")
 
 HINT_S = 4.0
 WAKE_HINT = "голос выкл: /voice on"       # Hermes отказывает в записи (код 4015), пока голосовой режим не включён
+BUSY_HINT = "микрофон занят: выключи ухо"  # запись держит wake word Hermes Desktop (reason wake_owned)
+FAIL_HINT = "Hermes не начал запись"
+TRANSCRIPT_WAIT_S = 180.0                  # дольше любой записи (voice.max_recording_seconds = 120) плюс распознавание
+UNTITLED = "Новая сессия"
+ROW_ACT = {"idle": "ждёт", "listening": "слушает", "speaking": "говорит", "stopped": "прервано", "error": "ошибка"}
+
+
+def session_title(row: dict, fallback: str = "") -> str:
+    for key in ("title", "preview"):
+        if isinstance(row.get(key), str) and row[key].strip():
+            return row[key]
+    return fallback or UNTITLED
 
 
 class Bridge:
@@ -30,29 +44,64 @@ class Bridge:
 
     def __init__(self, gateway, clock: Callable[[], float] = time.monotonic):
         self.gateway = gateway
-        self.reducer = Reducer()
+        self.reducer = Reducer()                       # сессия в фокусе: подробно на экране, в неё идёт голос
+        self.others: dict[str, Reducer] = {}           # остальные видимые сессии: строка в списке
+        self._listing: list[dict] = []
+        self._gateway_ok = True
         self._clock = clock
         self._session: str | None = None
         self._hint: tuple[str, float] | None = None
         self._tasks: set[asyncio.Task] = set()
+        self._transcript_until: float | None = None   # мост сам начал запись и ждёт её текст
 
     # --- шлюз ------------------------------------------------------------------
     def on_gateway_event(self, kind: str, payload: dict) -> None:
         self.reducer.apply(kind, payload, self._clock())
+        if kind == "voice.transcript":
+            self._on_transcript(payload)
+
+    def _on_transcript(self, payload: dict) -> None:
+        """Текст записи, начатой мостом, отправляется в сессию: окно Desktop его не получает (событие
+        приходит тому, кто вызвал voice.record). Чужие записи мост не трогает."""
+        waiting, self._transcript_until = self._transcript_until, None
+        if waiting is None or self._clock() > waiting or not isinstance(payload, dict):
+            return
+        text = payload.get("text")
+        if payload.get("stop_phrase") or payload.get("no_speech_limit") or not isinstance(text, str) or not text.strip():
+            return
+        log.info("voice command: %r", text)
+        self._spawn(self.gateway.submit(text.strip()))
 
     def on_gateway_status(self, ok: bool) -> None:
+        self._gateway_ok = bool(ok)
         self.reducer.set_gateway_ok(ok)
 
     def on_session(self, session_id: str) -> None:
+        """Фокус перешёл на другую сессию: её reducer (если за ней уже следили) становится главным."""
         if self._session is not None and session_id != self._session:
-            self.reducer.reset()
+            self.others[self._session] = self.reducer
+            self.reducer = self.others.pop(session_id, None) or Reducer()
+            self.reducer.set_gateway_ok(self._gateway_ok)
         self._session = session_id
+
+    def on_listing(self, rows: list[dict]) -> None:
+        self._listing = [r for r in rows if isinstance(r, dict) and r.get("id")]
+        keep = {r["id"] for r in self._listing}
+        for sid in list(self.others):                  # сессии, ушедшие из списка, больше не нужны
+            if sid not in keep:
+                del self.others[sid]
+
+    def on_other_event(self, session_id: str, kind: str, payload: dict) -> None:
+        reducer = self.others.get(session_id)
+        if reducer is None:
+            reducer = self.others[session_id] = Reducer()
+        reducer.apply(kind, payload, self._clock())
 
     # --- девайс и голос --------------------------------------------------------
     def on_device_event(self, event: dict) -> None:
         kind = event.get("ev")
         if kind == "tap":
-            self._spawn(self._tap())
+            self._spawn(self._listen())
         elif kind == "hold":
             self._spawn(self.gateway.interrupt())
         elif kind == "audio":
@@ -62,13 +111,29 @@ class Bridge:
         elif kind == "hello":
             log.info("device firmware %s", event.get("fw"))
 
+    def on_phrase(self, name: str) -> None:
+        if name == STOP:
+            self.on_stop_phrase()
+        elif name == WAKE:
+            log.info("wake phrase heard")
+            self._spawn(self._listen())
+
     def on_stop_phrase(self) -> None:
         log.info("stop phrase heard")
         self._spawn(self.gateway.interrupt())
 
-    async def _tap(self) -> None:
-        if not await self.gateway.record():
-            self._hint = (WAKE_HINT, self._clock() + HINT_S)
+    async def _listen(self) -> None:
+        """Тап или «Эй, Гермес»: Hermes записывает фразу, её текст мост отправит в сессию."""
+        if self._transcript_until is not None and self._clock() < self._transcript_until:
+            return                                         # запись уже идёт
+        self._transcript_until = self._clock() + TRANSCRIPT_WAIT_S
+        status = await self.gateway.record()
+        if status == RECORDING:
+            self.reducer.apply("wake.detected", {}, self._clock())     # экран сразу показывает «слушаю»
+            return
+        self._transcript_until = None
+        hint = {VOICE_OFF: WAKE_HINT, BUSY: BUSY_HINT}.get(status, FAIL_HINT)
+        self._hint = (hint, self._clock() + HINT_S)
 
     def _spawn(self, coro) -> None:
         task = asyncio.ensure_future(coro)
@@ -84,7 +149,30 @@ class Bridge:
                 snap.last = self._hint[0]
             else:
                 self._hint = None
+        snap.title, snap.sess = self._rows(snap, now)
         return snap
+
+    def _rows(self, focus: Snapshot, now: float) -> tuple[str, list[SessionRow]]:
+        """Название сессии в фокусе и список видимых сессий (фокус - первым)."""
+        title, rows = "", []
+        for row in self._listing:
+            sid = row["id"]
+            if sid == self._session:
+                snap = focus
+            elif sid in self.others:
+                snap = self.others[sid].snapshot(now)
+            else:
+                snap = Snapshot(state="working" if row.get("status") in ("running", "working") else "idle")
+            prompts = getattr(self.gateway, "prompts", None) or {}
+            name = session_title(row, prompts.get(sid) or snap.task)
+            act = (snap.feed[-1].tool if snap.feed else "работаю") if snap.state == "working" else ROW_ACT.get(snap.state, "")
+            item = SessionRow(name, snap.state, act, snap.step if snap.state == "working" else 0, sid == self._session)
+            if item.sel:
+                title = name
+                rows.insert(0, item)
+            else:
+                rows.append(item)
+        return title, rows
 
 
 async def supervise(name: str, factory, sleep=asyncio.sleep) -> None:
@@ -120,7 +208,8 @@ async def _run(args) -> None:
     from .link import DeviceLink
 
     bridge = Bridge(None)
-    bridge.gateway = Gateway(bridge.on_gateway_event, bridge.on_gateway_status, on_session=bridge.on_session)
+    bridge.gateway = Gateway(bridge.on_gateway_event, bridge.on_gateway_status, on_session=bridge.on_session,
+                             on_listing=bridge.on_listing, on_other=bridge.on_other_event)
     jobs = [("gateway", bridge.gateway.run)]
 
     if args.print:
@@ -144,18 +233,19 @@ async def _run(args) -> None:
     elif not args.print:
         jobs.append(("device", DeviceLink(bridge.snapshot, bridge.on_device_event).run))
 
-    if not args.no_stop_phrase and not args.print:
+    phrases = frozenset(name for name, off in ((STOP, args.no_stop_phrase), (WAKE, args.no_wake_phrase)) if not off)
+    if phrases and not args.print:
         from .install import model_dir
-        from .stopword import StopListener
+        from .stopword import PhraseListener
 
         if model_dir().exists():
             try:
-                listener = StopListener.from_model(model_dir())
-                jobs.append(("stopword", lambda: listener.run(bridge.on_stop_phrase, device_name=args.mic)))
-            except Exception as exc:  # noqa: BLE001 - без vosk мост работает, просто без стоп-фразы
-                log.warning("stop phrase disabled: %s", exc)
+                listener = PhraseListener.from_model(model_dir(), enabled=phrases)
+                jobs.append(("phrases", lambda: listener.run(bridge.on_phrase, device_name=args.mic)))
+            except Exception as exc:  # noqa: BLE001 - без vosk мост работает, просто без голосовых фраз
+                log.warning("voice phrases disabled: %s", exc)
         else:
-            log.warning("stop phrase model not installed (%s): run python -m hermes_desk.install", model_dir())
+            log.warning("voice phrase model not installed (%s): run python -m hermes_desk.install", model_dir())
     await asyncio.gather(*(supervise(name, factory) for name, factory in jobs))
 
 
@@ -179,8 +269,9 @@ def main() -> None:
     parser.add_argument("--replay", metavar="TRACE", help="проиграть записанную трассу (вместе с --simulate)")
     parser.add_argument("--speed", type=float, default=1.0)
     parser.add_argument("--print", action="store_true", help="печатать снимки в консоль")
-    parser.add_argument("--mic", default="Hermes Desk", help="имя микрофона для стоп-фразы")
-    parser.add_argument("--no-stop-phrase", action="store_true")
+    parser.add_argument("--mic", default="Hermes Desk", help="имя микрофона для фраз «Эй, Гермес» и «Гермес, стоп»")
+    parser.add_argument("--no-stop-phrase", action="store_true", help="не слушать «Гермес, стоп»")
+    parser.add_argument("--no-wake-phrase", action="store_true", help="не слушать «Эй, Гермес»")
     parser.add_argument("-v", "--verbose", action="store_true")
     args = parser.parse_args()
     _setup_logging(args.verbose)

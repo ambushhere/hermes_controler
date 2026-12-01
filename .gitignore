@@ -8,3 +8,5 @@ sdkconfig
 *.pyc
 .pytest_cache/
 firmware/host/out/
+
+*.egg-info/

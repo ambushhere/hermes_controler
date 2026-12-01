@@ -30,7 +30,7 @@ def test_tool_start_adds_running_item():
     r = started()
     r.apply("tool.start", {"tool_id": "a", "name": "terminal", "preview": "git log -5"}, 101)
     s = r.snapshot(101)
-    assert s.step == 1 and [(f.s, f.tool, f.text) for f in s.feed] == [("run", "terminal", "git log -5")]
+    assert s.step == 1 and [(f.s, f.tool, f.text) for f in s.feed] == [("run", "Команда", "git log -5")]
 
 
 def test_tool_text_falls_back_to_args_text_then_args():

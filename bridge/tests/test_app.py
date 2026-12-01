@@ -3,17 +3,22 @@ import asyncio
 import serial
 
 from hermes_desk.app import Bridge, supervise
+from hermes_desk.gateway import BUSY, RECORDING, VOICE_OFF
 from hermes_desk.link import DeviceLink
 
 
 class FakeGateway:
-    def __init__(self, record_ok=True, interrupt_ok=True):
+    def __init__(self, record=RECORDING, interrupt_ok=True):
         self.calls = []
-        self.record_ok, self.interrupt_ok = record_ok, interrupt_ok
+        self.record_status, self.interrupt_ok = record, interrupt_ok
 
     async def record(self):
         self.calls.append("record")
-        return self.record_ok
+        return self.record_status
+
+    async def submit(self, text):
+        self.calls.append(("submit", text))
+        return True
 
     async def interrupt(self):
         self.calls.append("interrupt")
@@ -47,14 +52,14 @@ async def test_stop_phrase_calls_interrupt():
 
 
 async def test_tap_refused_shows_hint():
-    bridge, gw, _ = make(record_ok=False)
+    bridge, gw, _ = make(record=VOICE_OFF)
     bridge.on_device_event({"v": 1, "ev": "tap"})
     await settle()
     assert "/voice on" in bridge.snapshot().last        # Hermes отказывает (код 4015), пока голосовой режим выключен
 
 
 async def test_hint_expires_after_four_seconds():
-    bridge, gw, now = make(record_ok=False)
+    bridge, gw, now = make(record=VOICE_OFF)
     bridge.on_gateway_event("message.start", {})
     bridge.on_gateway_event("message.complete", {"text": "готово", "status": "complete"})
     bridge.on_device_event({"v": 1, "ev": "tap"})
@@ -162,3 +167,102 @@ async def test_supervise_lets_cancellation_through():
     task.cancel()
     await asyncio.gather(task, return_exceptions=True)
     assert task.cancelled()
+
+
+# ---- «Эй, Гермес» и отправка распознанного текста ---------------------------------------
+async def test_wake_phrase_starts_recording_and_shows_listening():
+    bridge, gw, _ = make()
+    bridge.on_phrase("wake")
+    await settle()
+    assert gw.calls == ["record"] and bridge.snapshot().state == "listening"
+
+
+async def test_stop_phrase_name_interrupts():
+    bridge, gw, _ = make()
+    bridge.on_phrase("stop")
+    await settle()
+    assert gw.calls == ["interrupt"]
+
+
+async def test_transcript_of_own_recording_is_submitted_once():
+    bridge, gw, _ = make()
+    bridge.on_phrase("wake")
+    await settle()
+    bridge.on_gateway_event("voice.transcript", {"text": " открой почту "})
+    bridge.on_gateway_event("voice.transcript", {"text": "ещё раз"})      # второй текст без новой записи - не наш
+    await settle()
+    assert gw.calls == ["record", ("submit", "открой почту")]
+
+
+async def test_transcript_without_own_recording_is_ignored():
+    bridge, gw, _ = make()
+    bridge.on_gateway_event("voice.transcript", {"text": "чужая запись"})
+    await settle()
+    assert gw.calls == []
+
+
+async def test_empty_stop_and_silent_transcripts_are_not_submitted():
+    for payload in ({"text": "  "}, {"text": "стоп", "stop_phrase": True}, {"no_speech_limit": True}):
+        bridge, gw, _ = make()
+        bridge.on_device_event({"v": 1, "ev": "tap"})
+        await settle()
+        bridge.on_gateway_event("voice.transcript", payload)
+        await settle()
+        assert gw.calls == ["record"], payload
+
+
+async def test_late_transcript_after_wait_window_is_ignored():
+    bridge, gw, now = make()
+    bridge.on_phrase("wake")
+    await settle()
+    now[0] += 181
+    bridge.on_gateway_event("voice.transcript", {"text": "поздно"})
+    await settle()
+    assert gw.calls == ["record"]
+
+
+async def test_second_wake_while_recording_is_ignored():
+    bridge, gw, _ = make()
+    bridge.on_phrase("wake")
+    await settle()
+    bridge.on_phrase("wake")
+    await settle()
+    assert gw.calls == ["record"]
+
+
+async def test_busy_mic_shows_hint_and_allows_retry():
+    bridge, gw, _ = make(record=BUSY)
+    bridge.on_phrase("wake")
+    await settle()
+    assert "ухо" in bridge.snapshot().last
+    bridge.on_phrase("wake")
+    await settle()
+    assert gw.calls == ["record", "record"]                      # после отказа можно звать снова
+
+
+
+def test_snapshot_lists_sessions_focus_first_with_actions():
+    clock = [100.0]
+    b = Bridge(FakeGateway(), clock=lambda: clock[0])
+    b.on_session("a")
+    b.on_listing([{"id": "b", "title": "Обзор Hetzner", "status": "working"}, {"id": "a", "title": ""},
+                  {"id": "c", "title": "Вопрос от Йонатана", "status": "idle"}])
+    b.on_gateway_event("message.start", {"display_text": "почини экран"})
+    b.on_gateway_event("tool.start", {"tool_id": "1", "name": "patch", "context": "ui.c"})
+    b.on_other_event("b", "tool.start", {"tool_id": "x", "name": "web_search", "context": "AX41"})
+    snap = b.snapshot()
+    assert snap.title == "почини экран"                       # без названия - первое задание
+    assert [(r.title, r.state, r.act, r.step, r.sel) for r in snap.sess] == [
+        ("почини экран", "working", "Правлю файл", 1, True),
+        ("Обзор Hetzner", "working", "Ищу в сети", 1, False),
+        ("Вопрос от Йонатана", "idle", "ждёт", 0, False)]
+    assert snap.feed[-1].tool == "Правлю файл" and snap.feed[-1].text == "ui.c"
+
+
+def test_focus_switch_keeps_watched_session_state():
+    b = Bridge(FakeGateway(), clock=lambda: 100.0)
+    b.on_session("a")
+    b.on_other_event("b", "tool.start", {"tool_id": "x", "name": "terminal"})
+    b.on_session("b")                                         # фокус ушёл на «b»: её шаги не теряются
+    assert b.reducer.snapshot(100.0).step == 1
+    assert "a" in b.others

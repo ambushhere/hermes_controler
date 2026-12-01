@@ -306,6 +306,51 @@ static bool parse_state(const char *v, hd_state_t *out) {
     return false;
 }
 
+static bool parse_row(cur_t *c, hd_sess_t *r, int depth) {
+    if (!eat(c, '{')) return false;
+    memset(r, 0, sizeof *r);
+    r->s = ST_IDLE;
+    if (eat(c, '}')) return true;
+    for (;;) {
+        char key[8];
+        long v;
+        if (!str(c, key, sizeof key) || !eat(c, ':')) return false;
+        if (!strcmp(key, "t")) {
+            if (!str(c, r->t, sizeof r->t)) return false;
+        } else if (!strcmp(key, "a")) {
+            if (!str(c, r->a, sizeof r->a)) return false;
+        } else if (!strcmp(key, "s")) {
+            char name[12];
+            if (!str(c, name, sizeof name)) return false;
+            if (!parse_state(name, &r->s)) r->s = ST_IDLE;      /* незнакомое состояние строки - не повод терять снимок */
+        } else if (!strcmp(key, "n")) {
+            if (!num(c, &v)) return false;
+            r->n = (uint16_t) (v < 0 ? 0 : v > 65535 ? 65535 : v);
+        } else if (!strcmp(key, "sel")) {
+            if (lit(c, "true")) r->sel = true;
+            else if (lit(c, "false")) r->sel = false;
+            else return false;
+        } else if (!skip(c, depth + 1)) {
+            return false;
+        }
+        if (eat(c, ',')) continue;
+        return eat(c, '}');
+    }
+}
+
+static bool parse_sess(cur_t *c, hd_snapshot_t *s, int depth) {
+    if (!eat(c, '[')) return false;
+    s->sess_n = 0;
+    if (eat(c, ']')) return true;
+    for (;;) {
+        hd_sess_t r;
+        if (!parse_row(c, &r, depth + 1)) return false;
+        if (s->sess_n < HD_SESS_MAX) s->sess[s->sess_n++] = r;      /* лишние строки отбрасываются */
+        if (eat(c, ',')) continue;
+        return eat(c, ']');
+    }
+}
+
 bool hd_parse(const char *line, size_t len, hd_snapshot_t *out) {
     if (line == NULL || out == NULL) return false;
     hd_snapshot_t s;
@@ -341,6 +386,10 @@ bool hd_parse(const char *line, size_t len, hd_snapshot_t *out) {
                 s.elapsed = (uint32_t) (v < 0 ? 0 : v);
             } else if (!strcmp(key, "feed")) {
                 if (!parse_feed(&c, &s, 1)) return false;
+            } else if (!strcmp(key, "title")) {
+                if (!str(&c, s.title, sizeof s.title)) return false;
+            } else if (!strcmp(key, "sess")) {
+                if (!parse_sess(&c, &s, 1)) return false;
             } else if (!skip(&c, 1)) {
                 return false;
             }

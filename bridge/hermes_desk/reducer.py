@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 from dataclasses import replace
 
+from .humanize import action, detail
 from .snapshot import Ctx, FeedItem, Snapshot
 
 STOPPED_HOLD_S = 5.0
@@ -103,7 +104,7 @@ class Reducer:
         if self._state != "working":
             self._on_message_start({}, now)
         self._step += 1
-        self._feed.append(FeedItem("run", str(p.get("name") or "tool"), _tool_text(p)))
+        self._feed.append(FeedItem("run", action(p.get("name"), p.get("args")), detail(p) or _tool_text(p)))
         self._tool_ids.append(str(p.get("tool_id") or ""))
         if len(self._feed) > FEED_KEEP:
             self._feed, self._tool_ids = self._feed[-FEED_KEEP:], self._tool_ids[-FEED_KEEP:]
@@ -112,7 +113,8 @@ class Reducer:
         tool_id = str(p.get("tool_id") or "")
         if tool_id and tool_id in self._tool_ids:
             index = len(self._tool_ids) - 1 - self._tool_ids[::-1].index(tool_id)
-            self._feed[index] = replace(self._feed[index], s="err" if _failed(p.get("result")) else "ok")
+            failed = p.get("is_error") is True or _failed(p.get("result"))
+            self._feed[index] = replace(self._feed[index], s="err" if failed else "ok")
 
     def _on_bridge_sync(self, p: dict, now: float) -> None:
         """Мост подключился к сессии: шлюз сообщает, идёт ли в ней ход (ход мог кончиться без нас)."""

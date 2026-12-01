@@ -4,7 +4,7 @@ from pathlib import Path
 import pytest
 
 from hermes_desk import install
-from hermes_desk.stopword import StopListener, pick_input_device
+from hermes_desk.stopword import STOP, WAKE, PhraseListener, match_phrase, pick_input_device
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
@@ -36,8 +36,7 @@ def test_install_sets_expected_keys(home):
     calls = run_install(home)
     pairs = {(c[-2], c[-1]) for c in calls}
     assert all(c[:2] == ["config", "set"] for c in calls)
-    assert {("wake_word.enabled", "true"), ("wake_word.surface", "gui"),
-            ("wake_word.input_device", "Hermes Desk"), ("wake_word.start_new_session", "false")} <= pairs
+    assert ("wake_word.enabled", "false") in pairs      # «Эй, Гермес» слушает мост; ухо Hermes заняло бы микрофон
 
 
 def test_install_stops_on_failed_config_set(home):
@@ -63,11 +62,15 @@ def test_uninstall_without_backup_is_noop(home):
     assert (home / ".hermes" / "config.yaml").read_text(encoding="utf-8") == "model:\n  name: x\n"
 
 
-def test_startup_shortcut_points_at_hermes_python(tmp_path):
-    path = install.write_startup_script(tmp_path, python=Path(r"C:\h\python.exe"), bridge_dir=Path(r"C:\proj\bridge"))
-    text = path.read_text(encoding="utf-8")
-    assert path.suffix == ".vbs" and r"C:\h\python.exe" in text and "hermes_desk.app" in text
-
+def test_logon_task_runs_bridge_under_headless_console(tmp_path, monkeypatch):
+    monkeypatch.setattr(install, "startup_dir", lambda: tmp_path)
+    (tmp_path / install.STARTUP_NAME).write_text("old", encoding="utf-8")
+    calls = []
+    install.register_logon_task(Path(r"C:\h\python.exe"), Path(r"C:\proj\bridge"), run=lambda cmd, **kw: calls.append(cmd))
+    script = calls[0][-1]
+    assert "conhost.exe" in script and "--headless" in script and r'"C:\h\python.exe" -m hermes_desk.app' in script
+    assert "pythonw" not in script and "-AtLogOn" in script and r"C:\proj\bridge" in script
+    assert not (tmp_path / install.STARTUP_NAME).exists()      # старый .vbs убран, иначе два моста
 
 # ---- стоп-фраза ------------------------------------------------------------------
 class FakeRecognizer:
@@ -88,40 +91,73 @@ class FakeRecognizer:
         return json.dumps({"partial": ""})
 
 
-def listener(results, now):
-    return StopListener(recognizer=FakeRecognizer(results), clock=lambda: now[0])
+def listener(results, now, **kw):
+    return PhraseListener(recognizer=FakeRecognizer(results), clock=lambda: now[0], **kw)
 
 
-def test_detects_phrase():
+CHUNK = b"\0" * 3200
+
+
+def test_detects_stop_phrase():
     now = [0.0]
-    stop = listener(["гермес стоп"], now)
-    assert stop.feed(b"\0" * 3200) is True
+    assert listener(["гермес стоп"], now).feed(CHUNK) == STOP
+
+
+def test_detects_wake_phrase():
+    now = [0.0]
+    assert listener(["эй гермес"], now).feed(CHUNK) == WAKE
 
 
 def test_ignores_other_speech():
     now = [0.0]
     stop = listener(["[unk]", "стоп", "гермес", ""], now)
-    assert [stop.feed(b"\0" * 3200) for _ in range(4)] == [False, False, False, False]
+    assert [stop.feed(CHUNK) for _ in range(4)] == [None, None, None, None]
 
 
 def test_phrase_inside_longer_utterance():
     now = [0.0]
-    assert listener(["[unk] гермес стоп [unk]"], now).feed(b"\0" * 3200) is True
+    assert listener(["ну гермес стоп хватит"], now).feed(CHUNK) == STOP
+    assert listener(["эй гермес открой мне почту"], now).feed(CHUNK) == WAKE
+
+
+@pytest.mark.parametrize("text, expected", [
+    # реальные ответы vosk-model-small-ru-0.22 на синтезированную речь (edge-tts и SAPI Irina)
+    ("эй гермес", WAKE), ("эй гермес какая сегодня погода", WAKE), ("эй гермес открой мне почту", WAKE),
+    ("гермес стоп", STOP), ("гермеса стоп хватит", STOP), ("эй гермес стоп", STOP),
+    ("эй послушай это важно", None), ("эй кто там стоит у двери", None), ("эй гоша иди сюда", None),
+    ("гермеса это древнегреческий бог торговли", None), ("я читал книгу про гермеса и зевса", None),
+    ("гермес принёс письмо а потом остановился", None), ("стоп подожди я забыл ключи", None),
+    ("германии и мексика играет в футбол", None), ("сегодня я купил новый контроллер", None),
+    ("эйгермес", None), ("гермесстоп", None),
+])
+def test_match_phrase(text, expected):
+    assert match_phrase(text) == expected
+
+
+def test_disabled_phrase_is_not_reported():
+    now = [0.0]
+    assert listener(["эй гермес"], now, enabled=frozenset({STOP})).feed(CHUNK) is None
 
 
 def test_cooldown():
     now = [0.0]
     stop = listener(["гермес стоп", "гермес стоп", "гермес стоп"], now)
-    assert stop.feed(b"\0" * 3200) is True
+    assert stop.feed(CHUNK) == STOP
     now[0] = 1.0
-    assert stop.feed(b"\0" * 3200) is False
+    assert stop.feed(CHUNK) is None
     now[0] = 2.1
-    assert stop.feed(b"\0" * 3200) is True
+    assert stop.feed(CHUNK) == STOP
+
+
+def test_cooldown_is_per_phrase():
+    now = [0.0]
+    hear = listener(["эй гермес", "гермес стоп"], now)
+    assert hear.feed(CHUNK) == WAKE and hear.feed(CHUNK) == STOP
 
 
 def test_empty_chunk_is_ignored():
     now = [0.0]
-    assert listener(["гермес стоп"], now).feed(b"") is False
+    assert listener(["гермес стоп"], now).feed(b"") is None
 
 
 @pytest.mark.skipif(not (FIXTURES / "stop_ru.wav").exists(), reason="запись голоса владельца ещё не сделана")
@@ -129,12 +165,12 @@ def test_real_recordings():
     import wave
 
     def count(name):
-        stop = StopListener.from_model(install.model_dir())
+        stop = PhraseListener.from_model(install.model_dir())
         hits = 0
         with wave.open(str(FIXTURES / name)) as wav:
             assert wav.getframerate() == 16000 and wav.getnchannels() == 1
             while chunk := wav.readframes(1600):
-                hits += stop.feed(chunk)
+                hits += stop.feed(chunk) == STOP
         return hits
 
     assert count("stop_ru.wav") == 3
@@ -162,10 +198,10 @@ class StickyRecognizer:
 
 def test_partial_hit_resets_recognizer_so_it_fires_once():
     now, rec = [0.0], StickyRecognizer()
-    stop = StopListener(recognizer=rec, clock=lambda: now[0])
-    assert stop.feed(b"\0" * 3200) is True
+    stop = PhraseListener(recognizer=rec, clock=lambda: now[0])
+    assert stop.feed(CHUNK) == STOP
     now[0] = 2.5
-    assert stop.feed(b"\0" * 3200) is False and rec.resets == 1
+    assert stop.feed(CHUNK) is None and rec.resets == 1
 
 
 def test_pick_input_device_prefers_mme_and_needs_input_channels():
@@ -176,3 +212,12 @@ def test_pick_input_device_prefers_mme_and_needs_input_channels():
     hostapis = [{"name": "MME"}, {"name": "Windows DirectSound"}]
     assert pick_input_device(devices, hostapis, "Hermes Desk") == 1
     assert pick_input_device(devices, hostapis, "no such") is None
+
+
+def test_use_rate_rebuilds_recognizer_for_native_rate():
+    made = []
+    hear = PhraseListener(recognizer=FakeRecognizer([]), make_recognizer=lambda rate: made.append(rate) or FakeRecognizer(["эй гермес"]))
+    hear._use_rate(16000)
+    assert made == []                                   # 16 кГц - исходный распознаватель
+    hear._use_rate(44100)
+    assert made == [44100] and hear.feed(CHUNK) == WAKE

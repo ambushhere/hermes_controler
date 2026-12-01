@@ -10,17 +10,27 @@
  "feed": [
   {
    "s": "ok",
-   "tool": "read_file",
+   "tool": "Читаю файл",
    "text": "README.md"
   },
   {
    "s": "run",
-   "tool": "write_file",
+   "tool": "Пишу файл",
    "text": "docs/setup.md"
   }
  ],
  "step": 12,
  "elapsed": 303,
  "text": "",
- "last": ""
+ "last": "",
+ "title": "Документация",
+ "sess": [
+  {
+   "t": "Документация",
+   "s": "working",
+   "a": "Пишу файл",
+   "n": 12,
+   "sel": true
+  }
+ ]
 }

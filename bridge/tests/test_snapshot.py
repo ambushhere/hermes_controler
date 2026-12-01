@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from hermes_desk.snapshot import Ctx, FeedItem, Snapshot, clean, from_dict
+from hermes_desk.snapshot import Ctx, FeedItem, SessionRow, Snapshot, clean, from_dict
 
 SAMPLES = sorted(glob.glob(str(Path(__file__).parents[2] / "protocol" / "samples" / "*.json")))
 
@@ -28,12 +28,14 @@ def test_clean_handles_none_and_non_string():
 
 def test_to_line_limits_and_size():
     s = Snapshot("working", Ctx(114000, 200000, 57), "з" * 100,
-                 [FeedItem("ok", "terminal_tool_long", "a" * 99)] * 9, 4, 72, "т" * 999, "л" * 99)
+                 [FeedItem("ok", "д" * 40, "а" * 99)] * 9, 4, 72, "т" * 999, "л" * 99,
+                 "н" * 99, [SessionRow("с" * 99, "working", "д" * 99, 7, True)] * 9)
     line = s.to_line()
     d = json.loads(line)
-    assert line.endswith(b"\n") and len(line) <= 2048
-    assert len(d["task"]) == 31 and len(d["feed"]) == 5
-    assert len(d["feed"][0]["tool"]) == 10 and len(d["feed"][0]["text"]) == 28
+    assert line.endswith(b"\n") and len(line) <= 3072              # худший случай кириллицей влезает в строку
+    assert len(d["task"]) == 31 and len(d["feed"]) == 5 and len(d["title"]) == 32
+    assert len(d["feed"][0]["tool"]) == 16 and len(d["feed"][0]["text"]) == 28
+    assert len(d["sess"]) == 4 and len(d["sess"][0]["t"]) == 20 and len(d["sess"][0]["a"]) == 16
     assert len(d["text"]) == 240 and len(d["last"]) == 30 and d["v"] == 1
 
 
@@ -63,5 +65,5 @@ def test_samples_roundtrip(path):
     assert json.loads(from_dict(original).to_line()) == original
 
 
-def test_seven_samples_present():
-    assert len(SAMPLES) == 7
+def test_eight_samples_present():
+    assert len(SAMPLES) == 8
