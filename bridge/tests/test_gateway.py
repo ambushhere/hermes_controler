@@ -8,13 +8,17 @@ def sess(sid, last_active, source="local", status="idle"):
     return {"id": sid, "last_active": last_active, "source": source, "status": status}
 
 
-def event(kind, sid, payload=None):
-    return {"jsonrpc": "2.0", "method": "event", "params": {"type": kind, "session_id": sid, "payload": payload or {}}}
+def event(kind, sid, payload=None, generation=None):
+    params = {"type": kind, "session_id": sid, "payload": payload or {}}
+    if generation is not None:
+        params["execution_generation"] = generation
+    return {"jsonrpc": "2.0", "method": "event", "params": params}
 
 
 class FakeClient:
-    def __init__(self, sessions, resume_running=False, fail=()):
+    def __init__(self, sessions, resume_running=False, fail=(), generation=None):
         self.sessions = sessions
+        self.generation = generation
         self.resume_running = resume_running
         self.fail = set(fail)
         self.calls = []
@@ -27,7 +31,10 @@ class FakeClient:
         if method == "session.active_list":
             return {"sessions": list(self.sessions)}
         if method == "session.resume":
-            return {"session_id": params["session_id"], "running": self.resume_running, "messages": []}
+            reply = {"session_id": params["session_id"], "running": self.resume_running, "messages": []}
+            if self.generation is not None:
+                reply["execution_generation"] = self.generation
+            return reply
         return {}
 
     def methods(self):
@@ -153,6 +160,35 @@ async def test_interrupt_and_record_send_expected_calls():
     await asyncio.gather(task, return_exceptions=True)
     assert ("session.interrupt", {"session_id": "a"}) in client.calls
     assert ("voice.record", {"session_id": "a", "action": "start"}) in client.calls
+
+
+async def test_interrupt_carries_execution_generation_from_resume():
+    # Шлюз Hermes отвечает stale_generation на session.interrupt без актуального execution_generation
+    client = FakeClient([sess("a", 10)], generation=4)
+    rig = Rig([client])
+    task = asyncio.create_task(rig.gw.run())
+    for _ in range(200):
+        await asyncio.sleep(0)
+    assert await rig.gw.interrupt() is True
+    task.cancel()
+    await asyncio.gather(task, return_exceptions=True)
+    assert ("session.interrupt", {"session_id": "a", "execution_generation": 4}) in client.calls
+
+
+async def test_interrupt_uses_generation_from_latest_session_event():
+    client = FakeClient([sess("a", 10)], generation=4)
+    rig = Rig([client])
+    task = asyncio.create_task(rig.gw.run())
+    for _ in range(200):
+        await asyncio.sleep(0)
+    client.events.put_nowait(event("message.start", "a", generation=7))
+    client.events.put_nowait(event("message.start", "other", generation=99))   # чужая сессия не в счёт
+    for _ in range(200):
+        await asyncio.sleep(0)
+    assert await rig.gw.interrupt() is True
+    task.cancel()
+    await asyncio.gather(task, return_exceptions=True)
+    assert ("session.interrupt", {"session_id": "a", "execution_generation": 7}) in client.calls
 
 
 async def test_control_calls_fail_softly():

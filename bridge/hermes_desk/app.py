@@ -22,7 +22,7 @@ from .snapshot import Snapshot
 log = logging.getLogger("hermes_desk")
 
 HINT_S = 4.0
-WAKE_HINT = "скажи «Эй, Гермес»"
+WAKE_HINT = "голос выкл: /voice on"       # Hermes отказывает в записи (код 4015), пока голосовой режим не включён
 
 
 class Bridge:

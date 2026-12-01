@@ -50,7 +50,7 @@ async def test_tap_refused_shows_hint():
     bridge, gw, _ = make(record_ok=False)
     bridge.on_device_event({"v": 1, "ev": "tap"})
     await settle()
-    assert "Эй, Гермес" in bridge.snapshot().last
+    assert "/voice on" in bridge.snapshot().last        # Hermes отказывает (код 4015), пока голосовой режим выключен
 
 
 async def test_hint_expires_after_four_seconds():

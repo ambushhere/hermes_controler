@@ -161,23 +161,44 @@ static void test_input(void) {
     input_reset();
     CHECK(input_feed(true, 0) == IN_NONE);
     CHECK(input_feed(true, 100) == IN_NONE);
-    CHECK(input_feed(false, 200) == IN_TAP);                 /* касание 200 мс -> tap на отпускании */
-    CHECK(input_feed(false, 300) == IN_NONE);
+    CHECK(input_feed(false, 200) == IN_NONE);                /* отпускание подтверждается только через 120 мс */
+    CHECK(input_feed(false, 319) == IN_NONE);
+    CHECK(input_feed(false, 320) == IN_TAP);                 /* касание 200 мс -> один tap */
+    CHECK(input_feed(false, 400) == IN_NONE);
 
     input_reset();
     CHECK(input_feed(true, 1000) == IN_NONE);
     CHECK(input_feed(true, 1799) == IN_NONE);
     CHECK(input_feed(true, 1800) == IN_HOLD);                /* удержание 800 мс -> hold один раз */
     CHECK(input_feed(true, 2500) == IN_NONE);
-    CHECK(input_feed(false, 2600) == IN_NONE);               /* после hold отпускание - не tap */
+    CHECK(input_feed(false, 2600) == IN_NONE);
+    CHECK(input_feed(false, 2800) == IN_NONE);               /* после hold отпускание - не tap */
 
     input_reset();
     CHECK(input_feed(true, 0) == IN_NONE);
     CHECK(input_feed(false, 20) == IN_NONE);                 /* дребезг короче 30 мс */
+    CHECK(input_feed(false, 150) == IN_NONE);
 
-    input_reset();
-    CHECK(input_feed(true, 0) == IN_NONE && input_feed(false, 100) == IN_TAP);
-    CHECK(input_feed(true, 300) == IN_NONE && input_feed(false, 400) == IN_TAP);
+    input_reset();                                           /* два отдельных касания -> два tap */
+    CHECK(input_feed(true, 0) == IN_NONE && input_feed(false, 100) == IN_NONE);
+    CHECK(input_feed(false, 230) == IN_TAP);
+    CHECK(input_feed(true, 300) == IN_NONE && input_feed(false, 400) == IN_NONE);
+    CHECK(input_feed(false, 530) == IN_TAP);
+
+    input_reset();                                           /* тач-контроллер мигает: одно касание = один tap */
+    {
+        const bool pattern[] = {1, 1, 0, 1, 1, 0, 0, 1, 0, 1, 1, 1};   /* шаг 20 мс, разрывы короче 120 мс */
+        int taps = 0;
+        for (unsigned i = 0; i < sizeof pattern; i++) taps += input_feed(pattern[i], i * 20) == IN_TAP;
+        for (unsigned i = 0; i < 12; i++) taps += input_feed(false, 240 + i * 20) == IN_TAP;
+        CHECK(taps == 1);
+    }
+
+    input_reset();                                           /* разрыв посреди удержания не сбрасывает таймер hold */
+    CHECK(input_feed(true, 0) == IN_NONE);
+    CHECK(input_feed(false, 300) == IN_NONE);
+    CHECK(input_feed(true, 340) == IN_NONE);
+    CHECK(input_feed(true, 800) == IN_HOLD);
 
     input_reset();                                           /* переполнение счётчика миллисекунд */
     CHECK(input_feed(true, 0xFFFFFF00u) == IN_NONE);

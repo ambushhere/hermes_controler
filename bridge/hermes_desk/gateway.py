@@ -54,6 +54,11 @@ def _activity(session: dict) -> float:
     return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else 0.0
 
 
+def _generation(frame) -> int | None:
+    value = frame.get("execution_generation") if isinstance(frame, dict) else None
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
 class Gateway:
     def __init__(self, on_event: Callable[[str, dict], None], on_status: Callable[[bool], None],
                  on_session: Callable[[str], None] | None = None,
@@ -67,10 +72,12 @@ class Gateway:
         self._status: bool | None = None
         self._last_session: str | None = None
         self.session_id: str | None = None
+        self.generation: int | None = None       # execution_generation сессии: без него шлюз отвечает stale_generation
 
     # --- управление ------------------------------------------------------------
     async def interrupt(self) -> bool:
-        return await self._control("session.interrupt")
+        extra = {} if self.generation is None else {"execution_generation": self.generation}
+        return await self._control("session.interrupt", **extra)
 
     async def record(self) -> bool:
         return await self._control("voice.record", action="start")
@@ -83,7 +90,7 @@ class Gateway:
             await client.rpc(method, session_id=sid, **params)
             return True
         except Exception as exc:  # noqa: BLE001 - отказ шлюза не должен ронять мост
-            log.warning("%s refused: %s", method, exc)
+            log.warning("%s refused: %s (code %s)", method, exc, getattr(exc, "code", None))
             return False
 
     # --- основной цикл ---------------------------------------------------------
@@ -92,7 +99,7 @@ class Gateway:
         while True:
             try:
                 async with self._connect() as client:
-                    self._client, self.session_id = client, None
+                    self._client, self.session_id, self.generation = client, None, None
                     await self._poll(client)          # соединение считается здоровым после первого удачного обмена
                     attempt = 0
                     self._set_status(True)
@@ -136,6 +143,7 @@ class Gateway:
         reattach = target == self._last_session           # вернулись к той же сессии после обрыва
         result = await client.rpc("session.resume", session_id=target)
         self.session_id = self._last_session = target
+        self.generation = _generation(result)
         log.info("attached to session %s", target)
         self.on_session(target)
         running = bool(isinstance(result, dict) and result.get("running"))
@@ -153,6 +161,8 @@ class Gateway:
             if not isinstance(params, dict) or not isinstance(params.get("type"), str):
                 continue
             kind, sid = params["type"], params.get("session_id")
+            if sid == self.session_id and _generation(params) is not None:
+                self.generation = _generation(params)
             payload = params.get("payload") if isinstance(params.get("payload"), dict) else {}
             if sid == self.session_id or (not sid and kind.startswith(AMBIENT_PREFIXES)):
                 try:

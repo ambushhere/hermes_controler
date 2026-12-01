@@ -4,7 +4,8 @@
 #include <stdint.h>
 
 #define HD_HOLD_MS 800
-#define HD_DEBOUNCE_MS 30
+#define HD_DEBOUNCE_MS 30        /* касание короче - помеха */
+#define HD_RELEASE_MS 120        /* разрыв короче - тач мигнул, палец не убран */
 
 typedef enum { IN_NONE, IN_TAP, IN_HOLD } hd_input_t;
 
