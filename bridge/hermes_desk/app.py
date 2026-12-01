@@ -47,6 +47,7 @@ class Bridge:
         self.reducer = Reducer()                       # сессия в фокусе: подробно на экране, в неё идёт голос
         self.others: dict[str, Reducer] = {}           # остальные видимые сессии: строка в списке
         self._listing: list[dict] = []
+        self.chime = None                              # звук «ответ готов» (chime.Chime), включает main
         self._gateway_ok = True
         self._clock = clock
         self._session: str | None = None
@@ -57,6 +58,8 @@ class Bridge:
     # --- шлюз ------------------------------------------------------------------
     def on_gateway_event(self, kind: str, payload: dict) -> None:
         self.reducer.apply(kind, payload, self._clock())
+        if kind == "message.complete" and self.chime is not None:
+            self.chime.turn_done(self._session)
         if kind == "voice.transcript":
             self._on_transcript(payload)
 
@@ -96,6 +99,8 @@ class Bridge:
         if reducer is None:
             reducer = self.others[session_id] = Reducer()
         reducer.apply(kind, payload, self._clock())
+        if kind == "message.complete" and self.chime is not None:
+            self.chime.turn_done(session_id)
 
     # --- девайс и голос --------------------------------------------------------
     def on_device_event(self, event: dict) -> None:
@@ -208,6 +213,9 @@ async def _run(args) -> None:
     from .link import DeviceLink
 
     bridge = Bridge(None)
+    if not args.simulate and args.chime:
+        from .chime import Chime
+        bridge.chime = Chime(args.chime)
     bridge.gateway = Gateway(bridge.on_gateway_event, bridge.on_gateway_status, on_session=bridge.on_session,
                              on_listing=bridge.on_listing, on_other=bridge.on_other_event)
     jobs = [("gateway", bridge.gateway.run)]
@@ -272,6 +280,8 @@ def main() -> None:
     parser.add_argument("--mic", default="Hermes Desk", help="имя микрофона для фраз «Эй, Гермес» и «Гермес, стоп»")
     parser.add_argument("--no-stop-phrase", action="store_true", help="не слушать «Гермес, стоп»")
     parser.add_argument("--no-wake-phrase", action="store_true", help="не слушать «Эй, Гермес»")
+    parser.add_argument("--chime", type=int, default=1, metavar="N",
+                        help="звук «ответ готов» на динамике платы, как в Hermes Desktop: 1-14 (вариант из настроек Desktop), 0 - выкл")
     parser.add_argument("-v", "--verbose", action="store_true")
     args = parser.parse_args()
     _setup_logging(args.verbose)
