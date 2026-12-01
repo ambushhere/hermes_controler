@@ -296,7 +296,38 @@ async def test_submit_sends_voice_turn_to_attached_session():
     rig, task = await _attached(client)
     assert await rig.gw.submit("открой почту") is True
     await _done(task)
-    assert ("prompt.submit", {"session_id": "a", "text": "открой почту", "voice_turn": True}) in client.calls
+    sent = [p for m, p in client.calls if m == "prompt.submit"]
+    assert len(sent) == 1 and sent[0]["text"] == "открой почту" and sent[0]["voice_turn"] is True
+    assert sent[0]["submission_id"].startswith("hermes-desk-")      # без него владелец сессии отвечает invalid_params
+
+
+async def test_submit_ids_are_unique():
+    client = FakeClient([sess("a", 10)])
+    rig, task = await _attached(client)
+    await rig.gw.submit("раз")
+    await rig.gw.submit("два")
+    await _done(task)
+    ids = [p["submission_id"] for m, p in client.calls if m == "prompt.submit"]
+    assert len(set(ids)) == 2
+
+
+async def test_submit_resubscribes_and_retries_same_id_on_permission_denied():
+    client = FakeClient([sess("a", 10)], replies={"prompt.submit": [RpcError("permission_denied", 4001), {"status": "started"}]})
+    rig, task = await _attached(client)
+    assert await rig.gw.submit("привет") is True
+    await _done(task)
+    seq = [m for m in client.methods() if m in ("prompt.submit", "session.resume")]
+    first = seq.index("prompt.submit")
+    ids = [p["submission_id"] for m, p in client.calls if m == "prompt.submit"]
+    assert seq[first:first + 3] == ["prompt.submit", "session.resume", "prompt.submit"] and ids[0] == ids[1]
+
+
+async def test_submit_gives_up_on_invalid_params():
+    client = FakeClient([sess("a", 10)], replies={"prompt.submit": RpcError("invalid_params", 4001)})
+    rig, task = await _attached(client)
+    assert await rig.gw.submit("x") is False
+    await _done(task)
+    assert client.methods().count("prompt.submit") == 1
 
 
 async def test_watches_other_visible_sessions_and_routes_their_events():

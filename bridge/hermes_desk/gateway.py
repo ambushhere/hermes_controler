@@ -16,6 +16,7 @@ import asyncio
 import logging
 import os
 import sys
+import uuid
 from pathlib import Path
 from typing import Callable
 
@@ -139,8 +140,32 @@ class Gateway:
         return RECORDING
 
     async def submit(self, text: str) -> bool:
-        """Отправить распознанную фразу в сессию как голосовой ход (так же делает Hermes Desktop)."""
-        return await self._control("prompt.submit", text=text, voice_turn=True)
+        """Отправить распознанную фразу в сессию как голосовой ход (так же делает Hermes Desktop).
+
+        Владелец сессии принимает ход только с `submission_id` (уникальный id заявки, по нему он
+        отсеивает повторы), иначе отвечает 4001 invalid_params. Если соединение не подписано на
+        сессию (permission_denied - например, переподключились), мост подписывается заново и
+        повторяет заявку с тем же id."""
+        client, sid = self._client, self.session_id
+        if client is None or sid is None:
+            return False
+        params = {"text": text, "voice_turn": True, "submission_id": "hermes-desk-" + uuid.uuid4().hex}
+        for attempt in range(2):
+            try:
+                await client.rpc("prompt.submit", session_id=sid, **params)
+                return True
+            except Exception as exc:  # noqa: BLE001 - отказ шлюза не должен ронять мост
+                reason = str(exc)
+                log.warning("prompt.submit refused: %s (code %s)", reason, getattr(exc, "code", None))
+                if attempt or "permission_denied" not in reason:
+                    return False
+                try:
+                    await client.rpc("session.resume", session_id=sid)
+                    self._watched.add(sid)
+                except Exception as again:  # noqa: BLE001
+                    log.warning("session.resume before retry failed: %s", again)
+                    return False
+        return False
 
     async def _control(self, method: str, **params) -> bool:
         client, sid = self._client, self.session_id
