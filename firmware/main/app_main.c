@@ -15,11 +15,13 @@
 #include "tinyusb.h"
 #include "tusb_cdc_acm.h"
 
+#include "audio_io.h"
 #include "input.h"
 #include "proto.h"
 #include "ui.h"
+#include "usb_composite.h"
 
-#define FW_VERSION "0.1.0"
+#define FW_VERSION "0.2.0"
 #define LINK_TIMEOUT_MS 5000
 #define BACKLIGHT_PCT 60
 
@@ -53,7 +55,12 @@ static void on_line_state(int itf, cdcacm_event_t *event) {
 }
 
 static void usb_start(void) {
-    const tinyusb_config_t tusb_cfg = {0};
+    const tinyusb_config_t tusb_cfg = {
+        .device_descriptor = &hd_device_desc,
+        .string_descriptor = hd_string_desc,
+        .string_descriptor_count = hd_string_desc_count,
+        .configuration_descriptor = hd_config_desc,
+    };
     ESP_ERROR_CHECK(tinyusb_driver_install(&tusb_cfg));
     const tinyusb_config_cdcacm_t acm = {
         .usb_dev = TINYUSB_USBDEV_0,
@@ -81,6 +88,7 @@ void app_main(void) {
     ui_show_no_link();
     bsp_display_unlock();
     usb_start();
+    audio_io_start();
     ESP_LOGI(TAG, "Hermes Desk %s started", FW_VERSION);
 
     static hd_linebuf_t lb;

@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "../main/audio_logic.h"
 #include "../main/input.h"
 #include "../main/proto.h"
 
@@ -205,7 +206,33 @@ static void test_input(void) {
     CHECK(input_feed(true, 0x00000300u) == IN_HOLD);
 }
 
+static void test_audio_slip(void) {
+    /* fill - сколько отсчётов динамика лежит в USB-буфере; цель около 40 мс = 640 отсчётов при 16 кГц */
+    CHECK(audio_slip(640) == 0);
+    CHECK(audio_slip(AUDIO_FILL_LOW) == 0);                  /* границы зоны покоя включены */
+    CHECK(audio_slip(AUDIO_FILL_HIGH) == 0);
+    CHECK(audio_slip(AUDIO_FILL_LOW - 1) == +1);             /* буфер пустеет: повторить отсчёт */
+    CHECK(audio_slip(0) == +1);
+    CHECK(audio_slip(AUDIO_FILL_HIGH + 1) == -1);            /* буфер копится: выбросить отсчёт */
+    CHECK(audio_slip(100000) == -1);
+    CHECK(AUDIO_FILL_LOW == 320 && AUDIO_FILL_HIGH == 960);  /* 20 мс и 60 мс */
+}
+
+static void test_audio_vol_percent(void) {
+    /* Windows шлёт громкость в 1/256 дБ; диапазон, который мы объявляем, от -50 дБ до 0 дБ */
+    CHECK(audio_vol_percent(0, false) == 100);
+    CHECK(audio_vol_percent(-50 * 256, false) == 0);
+    CHECK(audio_vol_percent(-25 * 256, false) == 50);
+    CHECK(audio_vol_percent(-12 * 256, false) == 76);        /* 100 * 38 / 50 = 76 */
+    CHECK(audio_vol_percent(-32768, false) == 0);            /* минус бесконечность (0x8000) */
+    CHECK(audio_vol_percent(5 * 256, false) == 100);         /* выше нуля не уходим */
+    CHECK(audio_vol_percent(0, true) == 0);                  /* mute важнее громкости */
+    CHECK(audio_vol_percent(-50 * 256, true) == 0);
+}
+
 int main(void) {
+    test_audio_slip();
+    test_audio_vol_percent();
     test_samples();
     test_minimal_and_null_ctx();
     test_rejects_bad_input();

@@ -1,4 +1,4 @@
 dependencies:
   idf: ">=5.4"
   espressif/m5stack_core_s3: "*"      # экран, тач, питание CoreS3 (SE использует тот же экран и тач)
-  espressif/esp_tinyusb: "~1.7.0"     # USB CDC-ACM (экранные данные); звук - отдельный этап
+  # esp_tinyusb лежит в firmware/components/esp_tinyusb (копия 1.7.6~2 с включённым USB Audio в tusb_config.h)
