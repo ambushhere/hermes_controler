@@ -8,8 +8,8 @@
 - `enclosure/` - корпус; `docs/superpowers/plans/` - планы этапов (USB-звук: `2026-12-01-usb-audio.md`).
 
 ## Команды
-- Тесты моста: `.venv\Scripts\python.exe -m pytest` в `bridge/` (163 passed, 2 skipped). Не использовать `uv run` в `bridge/`: он создаёт venv на Python 3.13.
-- Хост-тесты прошивки: `wsl sh firmware/host/run_tests.sh` (125 проверок).
+- Тесты моста: `.venv\Scripts\python.exe -m pytest` в `bridge/` (219 passed, 2 skipped). Не использовать `uv run` в `bridge/`: он создаёт venv на Python 3.13.
+- Хост-тесты прошивки: `wsl sh firmware/host/run_tests.sh` (195 проверок).
 - Запуск моста: из `bridge/` `..\.venv\Scripts\python.exe -m hermes_desk.app -v --no-stop-phrase`. Автозапуск: `python -m hermes_desk.install` (только с согласия пользователя).
 - Сборка прошивки: Docker с ESP-IDF 5.4, **абсолютный** путь проекта в монтировании; полная сборка около 10 минут. Результат `firmware/build/hermes_desk.bin`.
 - Прошивка: `esptool --chip esp32s3 write-flash --flash-mode dio --flash-size 16MB --flash-freq 80m 0x0 bootloader.bin 0x8000 partition-table.bin 0x10000 hermes_desk.bin`. Плату в загрузчик переводит только человек: зажать RST на 2-3 секунды (мигает зелёный светодиод). После прошивки выдернуть и воткнуть кабель, ничего не нажимая, иначе плата остаётся в загрузчике. Загрузчик - 303A:1001, рабочая прошивка - 303A:4001, серийный номер HD0001.
@@ -56,6 +56,18 @@
 - Вариант: `python -m hermes_desk.app --chime N` (1 - по умолчанию, как в Desktop; 0 - выкл). Выбор в настройках Desktop мост не читает: он хранится в localStorage окна.
 - Проверено: воспроизведение на «Динамики (Hermes Desk)» через MME из задачи планировщика.
 
+## Подтверждения: живой пробник (2026-12-01)
+- `bridge/tools/probe_approval.py` (Python из venv Hermes) создаёт скрытую сессию, просит агента выполнить `osascript …`, отвечает `deny` через `approval.respond {session_id, execution_generation, prompt_id, choice}` и ждёт `approval.settled` + `message.complete`. Прошёл на живом gateway, кадры в `protocol/samples/gateway/approval.json`.
+- Приманка именно `osascript`: при `approvals.mode: smart` судья-LLM сам одобряет `rm -rf` и человека не спрашивает, а osascript всегда manual-only. На Windows его нет, так что «да» ничего не сделает.
+- В `protocol/samples/` верхнего уровня лежат только снимки для платы (их перебирают `test_snapshot.py`/`test_simulator.py` по `*.json`). Кадры шлюза кладите в `protocol/samples/gateway/`.
+- Живая проверка моста целиком: `.venv\Scripts\python.exe bridge/tools/live_ask_e2e.py [--choice once]` - своя скрытая сессия, карточка в снимке, `choose` с «платы», ответ шлюзу. Скрытые сессии не попадают в `session.active_list`, скрипт дописывает её в список моста сам.
+- Терминал агента Hermes на этой машине: каждая команда возвращала exit 2 `bash: -c: line ~70: unexpected EOF`. Обёртка Hermes длиннее ~8 КБ (её раздувают переменные плагина `orca-status`), Git Bash обрезает `-c`. Исправлено локально в Hermes (`tools/environments/local.py`: длинный скрипт идёт через файл), патч с тестом - `docs/hermes-patches/windows-bash-c-limit.patch`; действует после перезапуска gateway, после обновления Hermes проверить, не слетел ли.
+
+## Карточка подтверждения на плате (2026-12-02, прошивка 0.5.0)
+- `firmware/main/ui_ask.c` (вид), `ask_logic.c` (кнопки и «одно касание - один ответ», хост-тесты), `proto.c` (`ask`, `hd_format_choose`). Шить: `bridge\tools\flash.py` в фоне + человек жмёт RST; после прошивки переткнуть кабель; мост перезапускать через задачу планировщика `HermesDesk` (Stop/Start + убить процессы `-m hermes_desk.app`).
+- Живой тест на железе: попросить агента в чате Desktop выполнить `osascript -e 'tell application "Notes" to quit saving no'` (всегда спрашивает человека, на Windows безвреден), карточка - на плате. В `bridge.log` строки `approval … in …`, `device answered … 'once'|'deny'`, `approval.respond … -> resolved`; без `device answered` - ответили в Desktop.
+- Фокус моста (исправлено 2026-12-02): `session.active_list` отдаёт статусы `waiting` (ход ждёт ответа человека), `working`, `starting`, `idle`; `last_active` - конец последнего хода, не живая активность. Раньше «занятыми» считались только `working/running`, и пока ход ждал ответа, фокус уходил на простаивающую сессию с более свежим `last_active` и возвращался (заголовок мигал). Теперь `choose_session`: waiting > working/starting > idle, идущий фокус держится против другой идущей сессии; среди простаивающих - самая свежая. Проверено на плате.
+
 ## Что осталось
 1. Проверить «Эй, Гермес» вживую (мост запускает человек, ухо Hermes выключено, `/voice on`); записать живые фикстуры `stop_ru.wav`/`speech_ru.wav`.
 2. Сделать «Динамики (Hermes Desk)» устройством вывода (озвучка Hermes идёт на устройство по умолчанию).
@@ -63,3 +75,4 @@
 4. Автозапуск моста (`hermes_desk.install`, после согласия пользователя).
 5. Сверить размеры корпуса штангенциркулем; записать живой трейс для теста.
 6. Мелочи: блокирующая запись и `comports` на event loop, диапазон кириллицы шире глифов шрифта, `_pending_task` не истекает, обрезка подписи контекста для моделей с 1M токенов.
+7. Подтверждения с устройства (approval/clarify через `approval.respond`): план `docs/superpowers/plans/2026-12-01-approvals.md`. Сделано и проверено на плате 2026-12-02 (прошивка 0.5.0): карточка, «Разрешить»/«Нет» с платы, ответ в Desktop гасит карточку. Не проверены на железе уточнения (`clarify`).

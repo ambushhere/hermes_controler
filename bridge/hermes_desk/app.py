@@ -16,7 +16,8 @@ import threading
 import time
 from typing import Callable
 
-from .gateway import BUSY, RECORDING, VOICE_OFF
+from .asks import AskBook
+from .gateway import BUSY, BUSY_STATUSES, FAILED, RECORDING, VOICE_OFF
 from .reducer import Reducer
 from .snapshot import THEMES, SessionRow, Snapshot
 from .stopword import STOP, WAKE
@@ -27,6 +28,8 @@ HINT_S = 4.0
 WAKE_HINT = "голос выкл: /voice on"       # Hermes отказывает в записи (код 4015), пока голосовой режим не включён
 BUSY_HINT = "микрофон занят: выключи ухо"  # запись держит wake word Hermes Desktop (reason wake_owned)
 FAIL_HINT = "Hermes не начал запись"
+RESPOND_HINT = "ответ не принят"             # шлюз отказал в approval.respond / clarify.respond
+ASK_EVENTS = ("approval.request", "clarify.request", "approval.settled", "clarify.settled", "message.complete")
 TRANSCRIPT_WAIT_S = 180.0                  # дольше любой записи (voice.max_recording_seconds = 120) плюс распознавание
 UNTITLED = "Новая сессия"
 ROW_ACT = {"idle": "ждёт", "listening": "слушает", "speaking": "говорит", "stopped": "прервано", "error": "ошибка"}
@@ -56,10 +59,13 @@ class Bridge:
         self._hint: tuple[str, float] | None = None
         self._tasks: set[asyncio.Task] = set()
         self._transcript_until: float | None = None   # мост сам начал запись и ждёт её текст
+        self.asks = AskBook()                          # открытые запросы агента во всех видимых сессиях
 
     # --- шлюз ------------------------------------------------------------------
     def on_gateway_event(self, kind: str, payload: dict) -> None:
         self.reducer.apply(kind, payload, self._clock())
+        if kind in ASK_EVENTS and self._session is not None:
+            self._on_ask_event(self._session, kind, payload)
         if kind == "message.complete" and self.chime is not None:
             self.chime.turn_done(self._session)
         if kind == "voice.transcript":
@@ -77,9 +83,23 @@ class Bridge:
         log.info("voice command: %r", text)
         self._spawn(self.gateway.submit(text.strip()))
 
+    def _on_ask_event(self, sid: str, kind: str, payload: dict) -> None:
+        if kind.endswith(".request"):
+            ask = self.asks.add(sid, kind.split(".")[0], payload, self._clock())
+            if ask is not None:
+                log.info("%s %s in %s: %r", ask.kind, ask.prompt_id, sid, ask.text)
+                if self.chime is not None:
+                    self.chime.attention(sid)
+        elif kind.endswith(".settled"):
+            self.asks.settle(sid, payload)
+        else:                                          # ход кончился: его запросы больше не ждут ответа
+            self.asks.drop_session(sid)
+
     def on_gateway_status(self, ok: bool) -> None:
         self._gateway_ok = bool(ok)
         self.reducer.set_gateway_ok(ok)
+        if not ok:
+            self.asks.clear()                          # после переподключения session.resume вернёт открытые
 
     def on_session(self, session_id: str) -> None:
         """Фокус перешёл на другую сессию: её reducer (если за ней уже следили) становится главным."""
@@ -95,12 +115,16 @@ class Bridge:
         for sid in list(self.others):                  # сессии, ушедшие из списка, больше не нужны
             if sid not in keep:
                 del self.others[sid]
+        if self._listing:
+            self.asks.keep_sessions(keep | ({self._session} if self._session else set()))
 
     def on_other_event(self, session_id: str, kind: str, payload: dict) -> None:
         reducer = self.others.get(session_id)
         if reducer is None:
             reducer = self.others[session_id] = Reducer()
         reducer.apply(kind, payload, self._clock())
+        if kind in ASK_EVENTS:
+            self._on_ask_event(session_id, kind, payload)
         if kind == "message.complete" and self.chime is not None:
             self.chime.turn_done(session_id)
 
@@ -121,8 +145,33 @@ class Bridge:
             log.info("theme -> %s", self.theme)
             if self.on_theme is not None:
                 self.on_theme(self.theme)
+        elif kind == "choose":
+            self._choose(event)
         elif kind == "hello":
             log.info("device firmware %s", event.get("fw"))
+
+    def _choose(self, event: dict) -> None:
+        """Тап по кнопке карточки. Отвечаем только на карточку, которая сейчас на экране, и только
+        вариантом с этой карточки: устаревший тап (карточка уже сменилась) ничего не делает."""
+        ask = self.asks.current(self._clock())
+        if ask is None or ask.busy or event.get("id") != ask.wire_id:
+            log.info("choose ignored: %s (on screen: %s)", event, ask.wire_id if ask else None)
+            return
+        value = ask.value(event.get("choice"))
+        if value is None:
+            log.info("choose ignored: unknown choice %r", event.get("choice"))
+            return
+        ask.busy = True
+        self._spawn(self._respond(ask, value))
+
+    async def _respond(self, ask, value: str) -> None:
+        log.info("device answered %s %s in %s: %r", ask.kind, ask.prompt_id, ask.sid, value)
+        status = await self.gateway.respond(ask.sid, ask.prompt_id, ask.generation, ask.kind, value)
+        ask.busy = False
+        if status == FAILED:
+            self._hint = (RESPOND_HINT, self._clock() + HINT_S)
+        else:                                          # принято или запроса уже нет: карточка гаснет сразу
+            self.asks.remove(ask)
 
     def on_phrase(self, name: str) -> None:
         if name == STOP:
@@ -156,31 +205,40 @@ class Bridge:
     # --- экран -----------------------------------------------------------------
     def snapshot(self) -> Snapshot:
         now = self._clock()
-        snap = self.reducer.snapshot(now)
+        ask = self.asks.current(now) if self._gateway_ok else None
+        # Карточка запроса перекрывает тему, и экран показывает сессию, которая спрашивает (голос и
+        # тап по-прежнему идут в сессию фокуса шлюза).
+        shown = ask.sid if ask is not None and ask.sid in self.others else self._session
+        snap = (self.others[shown] if shown != self._session else self.reducer).snapshot(now)
         if self._hint and snap.state != "error":
             if now < self._hint[1]:
                 snap.last = self._hint[0]
             else:
                 self._hint = None
-        snap.title, snap.sess = self._rows(snap, now)
+        snap.title, snap.sess = self._rows(snap, now, shown)
         snap.theme = self.theme
+        if ask is not None:
+            snap.ask = ask.to_ask()
         return snap
 
-    def _rows(self, focus: Snapshot, now: float) -> tuple[str, list[SessionRow]]:
-        """Название сессии в фокусе и список видимых сессий (фокус - первым)."""
+    def _rows(self, focus: Snapshot, now: float, shown: str | None = None) -> tuple[str, list[SessionRow]]:
+        """Название показанной сессии и список видимых сессий (показанная - первой)."""
+        shown = self._session if shown is None else shown
         title, rows = "", []
         for row in self._listing:
             sid = row["id"]
-            if sid == self._session:
+            if sid == shown:
                 snap = focus
+            elif sid == self._session:
+                snap = self.reducer.snapshot(now)
             elif sid in self.others:
                 snap = self.others[sid].snapshot(now)
             else:
-                snap = Snapshot(state="working" if row.get("status") in ("running", "working") else "idle")
+                snap = Snapshot(state="working" if row.get("status") in BUSY_STATUSES else "idle")
             prompts = getattr(self.gateway, "prompts", None) or {}
             name = session_title(row, prompts.get(sid) or snap.task)
             act = (snap.feed[-1].tool if snap.feed else "работаю") if snap.state == "working" else ROW_ACT.get(snap.state, "")
-            item = SessionRow(name, snap.state, act, snap.step if snap.state == "working" else 0, sid == self._session)
+            item = SessionRow(name, snap.state, act, snap.step if snap.state == "working" else 0, sid == shown)
             if item.sel:
                 title = name
                 rows.insert(0, item)

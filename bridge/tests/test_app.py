@@ -24,6 +24,12 @@ class FakeGateway:
         self.calls.append("interrupt")
         return self.interrupt_ok
 
+    respond_status = "resolved"
+
+    async def respond(self, sid, prompt_id, generation, kind, value):
+        self.calls.append(("respond", sid, prompt_id, generation, kind, value))
+        return self.respond_status
+
 
 async def settle():
     for _ in range(5):
@@ -279,3 +285,139 @@ def test_swipe_cycles_theme_and_saves_choice():
     b.on_device_event({"v": 1, "ev": "swipe", "dir": "left"})
     b.on_device_event({"v": 1, "ev": "swipe", "dir": "left"})
     assert b.theme == "list" and saved == ["list", "orb", "list"]       # по кругу в обе стороны
+
+
+def ask_payload(pid="p1", generation=2, timeout=60):
+    return {"kind": "approval", "prompt_id": pid, "execution_generation": generation, "command": "rm -rf build",
+            "description": "recursive delete", "choices": ["once", "session", "always", "deny"], "timeout_s": timeout}
+
+
+class FakeChime:
+    def __init__(self):
+        self.rings = []
+
+    def attention(self, sid):
+        self.rings.append(("ask", sid))
+
+    def turn_done(self, sid):
+        self.rings.append(("done", sid))
+
+
+async def test_approval_request_shows_card_and_settled_hides_it():
+    bridge, gw, _ = make()
+    bridge.on_session("s")
+    bridge.on_gateway_event("approval.request", ask_payload())
+    ask = bridge.snapshot().ask
+    assert ask.id == "p1" and ask.text == "rm -rf build" and [c.key for c in ask.choices] == ["once", "deny"]
+    bridge.on_gateway_event("approval.settled", {"prompt_id": "p1", "execution_generation": 2})
+    assert bridge.snapshot().ask is None
+
+
+async def test_choose_answers_with_request_generation_and_hides_card():
+    bridge, gw, _ = make()
+    bridge.on_session("s")
+    bridge.on_gateway_event("approval.request", ask_payload(generation=4))
+    bridge.on_device_event({"v": 1, "ev": "choose", "id": "p1", "choice": "deny"})
+    await settle()
+    assert gw.calls == [("respond", "s", "p1", 4, "approval", "deny")]
+    assert bridge.snapshot().ask is None
+
+
+async def test_stale_or_foreign_choose_is_ignored():
+    bridge, gw, _ = make()
+    bridge.on_session("s")
+    bridge.on_gateway_event("approval.request", ask_payload())
+    for ev in ({"id": "old", "choice": "once"}, {"id": "p1", "choice": "always"}, {"id": "p1"}):
+        bridge.on_device_event({"v": 1, "ev": "choose", **ev})
+    await settle()
+    assert gw.calls == [] and bridge.snapshot().ask.id == "p1"
+
+
+async def test_double_tap_sends_one_answer():
+    bridge, gw, _ = make()
+    bridge.on_session("s")
+    bridge.on_gateway_event("approval.request", ask_payload())
+    bridge.on_device_event({"v": 1, "ev": "choose", "id": "p1", "choice": "once"})
+    bridge.on_device_event({"v": 1, "ev": "choose", "id": "p1", "choice": "deny"})
+    await settle()
+    assert [c for c in gw.calls if c[0] == "respond"] == [("respond", "s", "p1", 2, "approval", "once")]
+
+
+async def test_refused_answer_keeps_card_and_shows_hint():
+    bridge, gw, _ = make()
+    gw.respond_status = "failed"
+    bridge.on_session("s")
+    bridge.on_gateway_event("approval.request", ask_payload())
+    bridge.on_device_event({"v": 1, "ev": "choose", "id": "p1", "choice": "once"})
+    await settle()
+    snap = bridge.snapshot()
+    assert snap.ask.id == "p1" and snap.last == "ответ не принят"
+    bridge.on_device_event({"v": 1, "ev": "choose", "id": "p1", "choice": "once"})     # можно повторить
+    await settle()
+    assert len([c for c in gw.calls if c[0] == "respond"]) == 2
+
+
+async def test_card_expires_after_timeout_without_settled():
+    bridge, gw, now = make()
+    bridge.on_session("s")
+    bridge.on_gateway_event("approval.request", ask_payload(timeout=60))
+    now[0] += 61
+    assert bridge.snapshot().ask is not None
+    now[0] += 2
+    assert bridge.snapshot().ask is None
+
+
+async def test_turn_end_and_gateway_loss_clear_cards():
+    bridge, gw, _ = make()
+    bridge.on_session("s")
+    bridge.on_gateway_event("approval.request", ask_payload())
+    bridge.on_gateway_event("message.complete", {"text": "", "status": "interrupted"})
+    assert bridge.snapshot().ask is None
+    bridge.on_gateway_event("approval.request", ask_payload("p2"))
+    bridge.on_gateway_status(False)
+    assert bridge.snapshot().ask is None and bridge.snapshot().state == "error"
+
+
+async def test_request_from_other_session_takes_the_screen_and_answers_there():
+    bridge, gw, _ = make()
+    bridge.on_listing([{"id": "focus", "title": "Фокус"}, {"id": "other", "title": "Другая"}])
+    bridge.on_session("focus")
+    bridge.on_other_event("other", "approval.request", ask_payload("q", generation=9))
+    snap = bridge.snapshot()
+    assert snap.ask.id == "q" and snap.title == "Другая"
+    assert [(r.title, r.sel) for r in snap.sess] == [("Другая", True), ("Фокус", False)]
+    bridge.on_device_event({"v": 1, "ev": "choose", "id": "q", "choice": "once"})
+    await settle()
+    assert gw.calls == [("respond", "other", "q", 9, "approval", "once")]
+    assert bridge.snapshot().title == "Фокус"                         # ответили - экран вернулся к фокусу
+
+
+async def test_oldest_request_first_and_chime_once_per_request():
+    bridge, gw, _ = make()
+    bridge.chime = FakeChime()
+    bridge.on_listing([{"id": "a"}, {"id": "b"}])
+    bridge.on_session("a")
+    bridge.on_other_event("b", "approval.request", ask_payload("first"))
+    bridge.on_gateway_event("approval.request", ask_payload("second"))
+    bridge.on_gateway_event("approval.request", ask_payload("second"))      # повтор (session.resume)
+    assert bridge.snapshot().ask.id == "first"
+    assert bridge.chime.rings == [("ask", "b"), ("ask", "a")]
+    bridge.on_other_event("b", "approval.settled", {"prompt_id": "first"})
+    assert bridge.snapshot().ask.id == "second"
+
+
+async def test_session_leaving_list_drops_its_cards():
+    bridge, gw, _ = make()
+    bridge.on_listing([{"id": "a"}, {"id": "b"}])
+    bridge.on_session("a")
+    bridge.on_other_event("b", "approval.request", ask_payload("q"))
+    bridge.on_listing([{"id": "a"}])
+    assert bridge.snapshot().ask is None
+
+
+async def test_card_goes_to_device_line():
+    bridge, gw, _ = make()
+    bridge.on_session("s")
+    bridge.on_gateway_event("approval.request", ask_payload())
+    line = bridge.snapshot().to_line()
+    assert b'"ask":{"id":"p1","kind":"approval"' in line and len(line) <= 3072

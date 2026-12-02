@@ -1,7 +1,8 @@
 import asyncio
 from contextlib import asynccontextmanager
 
-from hermes_desk.gateway import BUSY, FAILED, NO_SESSION, RECORDING, VOICE_OFF, Gateway, choose_session
+from hermes_desk.gateway import (BUSY, FAILED, GONE, NO_SESSION, RECORDING, RESOLVED, VOICE_OFF, Gateway,
+                                 choose_session)
 
 
 def sess(sid, last_active, source="local", status="idle"):
@@ -362,3 +363,120 @@ def test_first_prompt_from_resume_history():
     from hermes_desk.gateway import first_prompt
     assert first_prompt({"messages": [{"role": "assistant", "content": "x"}, {"role": "user", "content": " почини экран "}]}) == "почини экран"
     assert first_prompt({"messages": []}) == "" and first_prompt(None) == ""
+
+
+def prompt(pid="p1", generation=5, kind="approval"):
+    return {"kind": kind, "prompt_id": pid, "execution_generation": generation, "command": "rm x",
+            "description": "d", "choices": ["once", "deny"], "timeout_s": 60}
+
+
+async def attached(client):
+    rig = Rig([client])
+    task = asyncio.create_task(rig.gw.run())
+    for _ in range(200):
+        if rig.gw.session_id:
+            break
+        await asyncio.sleep(0)
+    return rig, task
+
+
+async def stop(task):
+    task.cancel()
+    await asyncio.gather(task, return_exceptions=True)
+
+
+async def test_respond_approval_sends_exact_keys():
+    client = FakeClient([sess("s", 10)], replies={"approval.respond": {"status": "resolved", "prompt_id": "p1"}})
+    rig, task = await attached(client)
+    assert await rig.gw.respond("s", "p1", 2, "approval", "deny") == RESOLVED
+    await stop(task)
+    assert ("approval.respond", {"session_id": "s", "execution_generation": 2, "prompt_id": "p1", "choice": "deny"}) \
+        in client.calls
+
+
+async def test_respond_clarify_uses_answer():
+    client = FakeClient([sess("s", 10)], replies={"clarify.respond": {"status": "already_resolved", "prompt_id": "c"}})
+    rig, task = await attached(client)
+    assert await rig.gw.respond("s", "c", 3, "clarify", "да") == GONE          # уже ответили в Desktop
+    await stop(task)
+    assert ("clarify.respond", {"session_id": "s", "execution_generation": 3, "prompt_id": "c", "answer": "да"}) \
+        in client.calls
+
+
+async def test_respond_stale_generation_resubscribes_and_retries_with_prompt_generation():
+    client = FakeClient([sess("s", 10)], replies={
+        "approval.respond": [ValueError("stale_generation"), {"status": "resolved", "prompt_id": "p1"}],
+        "session.resume": {"session_id": "s", "running": True, "messages": [], "prompts": [prompt("p1", 7)]}})
+    rig, task = await attached(client)
+    assert await rig.gw.respond("s", "p1", 2, "approval", "once") == RESOLVED
+    await stop(task)
+    answers = [p for m, p in client.calls if m == "approval.respond"]
+    assert [a["execution_generation"] for a in answers] == [2, 7]
+
+
+async def test_respond_after_resume_without_prompt_is_gone():
+    client = FakeClient([sess("s", 10)], replies={"approval.respond": ValueError("permission_denied")})
+    rig, task = await attached(client)
+    assert await rig.gw.respond("s", "p1", 2, "approval", "once") == GONE
+    await stop(task)
+
+
+async def test_respond_other_refusal_fails_without_retry():
+    client = FakeClient([sess("s", 10)], replies={"approval.respond": ValueError("invalid_params")})
+    rig, task = await attached(client)
+    assert await rig.gw.respond("s", "p1", 2, "approval", "once") == FAILED
+    await stop(task)
+    assert [m for m, _ in client.calls].count("approval.respond") == 1
+
+
+async def test_respond_without_connection_fails():
+    rig = Rig([])
+    assert await rig.gw.respond("s", "p1", 2, "approval", "once") == FAILED
+
+
+async def test_resume_replays_open_prompts_for_focus_and_others():
+    resume = {"session_id": "x", "running": True, "messages": [], "prompts": [prompt("p1"), {"kind": "secret"}]}
+    client = FakeClient([sess("mine", 20), sess("other", 10)], replies={"session.resume": resume})
+    rig = Rig([client])
+    others = []
+    rig.gw.on_other = lambda sid, kind, payload: others.append((sid, kind, payload))
+    assert await rig.run_until(lambda: any(k == "approval.request" for _, k, _ in others))
+    assert ("approval.request", prompt("p1")) in rig.events
+    assert ("other", "approval.request", prompt("p1")) in others
+
+
+def test_choose_counts_waiting_and_starting_as_busy():
+    listing = [sess("asks", 10, status="waiting"), sess("fresh", 99)]
+    assert choose_session(listing) == "asks"                  # ждёт человека: в фокусе, хоть и старее
+    assert choose_session([sess("queued", 10, status="starting"), sess("fresh", 99)]) == "queued"
+    assert choose_session([sess("work", 50, status="working"), sess("asks", 10, status="waiting")]) == "asks"
+
+
+def test_choose_keeps_busy_focus_against_other_busy_session():
+    a, b = sess("a", 10, status="working"), sess("b", 99, status="working")
+    assert choose_session([a, b], current="a") == "a"          # не перескакивать между двумя идущими
+    assert choose_session([a, b]) == "b"
+    assert choose_session([a, sess("b", 99, status="waiting")], current="a") == "b"   # вопрос важнее
+    assert choose_session([sess("a", 10, status="waiting"), b], current="a") == "a"
+    assert choose_session([sess("a", 10), b], current="a") == "b"                    # фокус закончил ход
+    assert choose_session([sess("a", 10), sess("b", 99)], current="a") == "b"        # оба простаивают: свежая
+    assert choose_session([b], current="gone") == "b"
+
+
+async def test_session_waiting_for_answer_does_not_lose_focus():
+    """Регрессия 2026-12-02: пока ход ждёт ответа (status waiting), фокус уходил на простаивающую сессию
+    с более свежим last_active и возвращался, когда ход продолжался."""
+    client = FakeClient([sess("mine", 10, status="working"), sess("other", 99)])
+    rig = Rig([client])
+    flips = []
+
+    def cond():
+        if rig.gw.session_id == "mine" and not flips:
+            client.sessions[0] = sess("mine", 10, status="waiting")
+            flips.append(1)
+        elif flips:
+            flips.append(rig.gw.session_id)
+        return client.methods().count("session.active_list") >= 6      # несколько опросов после «waiting»
+
+    assert await rig.run_until(cond)
+    assert set(flips[1:]) == {"mine"} and rig.sessions == ["mine"]   # фокус ни разу не ушёл

@@ -21,6 +21,9 @@ PAD = 10
 CHAR = 0.6                      # ширина знака моноширинного шрифта в долях кегля
 HOLD_S = 0.8
 WARN_PCT = 80
+ASK_TEXT_PX, ASK_DETAIL_PX = 20, 16
+ASK_BTN_Y, ASK_BTN_H, ASK_BTN_GAP = 186, 46, 8
+ASK_HEAD = {"approval": "РАЗРЕШИТЬ?", "clarify": "ВОПРОС"}
 
 TITLES = {"idle": "ГОТОВ", "listening": "СЛУШАЮ", "working": "РАБОТАЮ", "speaking": "ГОВОРЮ",
           "stopped": "ОСТАНОВЛЕН", "error": "НЕТ СВЯЗИ"}
@@ -59,7 +62,60 @@ def _mmss(seconds: int) -> str:
     return f"{seconds // 60:02d}:{seconds % 60:02d}"
 
 
+def _wrap(text: str, size: int, lines: int) -> list[str]:
+    """Перенос по ширине экрана; не влезшее обрезается многоточием на последней строке."""
+    width = int((W - 2 * PAD) / (size * CHAR))
+    out = textwrap.wrap(text, width) or []
+    if len(out) > lines:
+        out = out[:lines]
+        out[-1] = out[-1][: width - 1] + "…"
+    return out
+
+
+def ask_buttons(s: Snapshot) -> list[tuple[str, float, float, float, float]]:
+    """Кнопки карточки (key, x, y, w, h): во всю ширину снизу, поровну."""
+    if s.ask is None or not s.ask.choices:
+        return []
+    n = len(s.ask.choices)
+    w = (W - 2 * PAD - ASK_BTN_GAP * (n - 1)) / n
+    return [(c.key, PAD + i * (w + ASK_BTN_GAP), ASK_BTN_Y, w, ASK_BTN_H) for i, c in enumerate(s.ask.choices)]
+
+
+def hit_button(s: Snapshot, x: float, y: float) -> str | None:
+    for key, bx, by, bw, bh in ask_buttons(s):
+        if bx <= x <= bx + bw and by <= y <= by + bh:
+            return key
+    return None
+
+
+def _ask_layout(s: Snapshot) -> list[DrawOp]:
+    """Карточка запроса поверх любой темы: заголовок и сессия, текст 20 px, деталь 16 px, кнопки снизу."""
+    a = s.ask
+    ops = [DrawOp("rect", 0, 0, W, H, BG, tag="ask_bg"),
+           _text(PAD, 8, ASK_HEAD.get(a.kind, "ВОПРОС"), AMBER, 13, True, "ask_head")]
+    if s.title:
+        ops.append(_text(W - PAD, 9, s.title[:20], DIM, 12, tag="ask_sess", right=True))
+    y = 34
+    for line in _wrap(a.text, ASK_TEXT_PX, 3):
+        ops.append(_text(PAD, y, line, LIGHT, ASK_TEXT_PX, tag="ask_text"))
+        y += ASK_TEXT_PX + 4
+    y += 6
+    for line in _wrap(a.detail, ASK_DETAIL_PX, max(0, min(4, (ASK_BTN_Y - 6 - y) // (ASK_DETAIL_PX + 3)))):
+        ops.append(_text(PAD, y, line, DIM, ASK_DETAIL_PX, tag="ask_detail"))
+        y += ASK_DETAIL_PX + 3
+    for (key, bx, by, bw, bh), choice in zip(ask_buttons(s), a.choices):
+        color = RED if key == "deny" else GREEN
+        ops.append(DrawOp("rect", bx, by, bw, bh, color, tag="ask_btn:" + key))
+        size = 16 if len(choice.label) * 16 * CHAR <= bw - 8 else 12
+        label = choice.label[: int((bw - 8) / (size * CHAR))]
+        ops.append(DrawOp("text", bx + (bw - len(label) * size * CHAR) / 2, by + (bh - size) / 2,
+                          len(label) * size * CHAR, size + 2, BG, label, "ask_label", size, True))
+    return ops
+
+
 def layout(s: Snapshot) -> list[DrawOp]:
+    if s.ask is not None and s.state != "error":
+        return _ask_layout(s)
     warn = s.ctx is not None and s.ctx.pct >= WARN_PCT
     main = AMBER if warn else GREEN
     dim = "#a8803a" if warn else DIM
@@ -131,7 +187,8 @@ def replay(path: str | Path) -> Iterator[tuple[float, Snapshot]]:
 
 def run_window(get_snapshot: Callable[[], Snapshot], on_event: Callable[[dict], None], scale: int = 2,
                tick: Callable[[], None] | None = None) -> None:
-    """Окно-эмулятор: клик = tap, удержание от 0,8 с = hold. tick вызывается ~20 раз в секунду."""
+    """Окно-эмулятор: клик = tap (по кнопке карточки - choose), удержание от 0,8 с = hold.
+    tick вызывается ~20 раз в секунду."""
     import tkinter as tk
 
     root = tk.Tk()
@@ -144,9 +201,15 @@ def run_window(get_snapshot: Callable[[], Snapshot], on_event: Callable[[dict], 
     def press(_):
         pressed.update(at=time.monotonic(), held=False)
 
-    def release(_):
+    def release(event):
         if pressed["at"] is not None and not pressed["held"]:
-            on_event({"v": 1, "ev": "tap"})
+            snap = get_snapshot()
+            if snap.ask is not None:                     # на карточке тап - только по кнопке
+                key = hit_button(snap, event.x / scale, event.y / scale)
+                if key is not None:
+                    on_event({"v": 1, "ev": "choose", "id": snap.ask.id, "choice": key})
+            else:
+                on_event({"v": 1, "ev": "tap"})
         pressed["at"] = None
 
     def draw_icon(op: DrawOp):

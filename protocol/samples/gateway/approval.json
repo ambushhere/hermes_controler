@@ -1,0 +1,89 @@
+{
+  "_comment": "Реальные кадры шлюза Hermes (/api/ws), пробник bridge/tools/probe_approval.py, 2026-12-01, Hermes a428f53, approvals.mode=smart. Это не протокол платы: образец того, что мост получает от Hermes и что отвечает.",
+  "approval.request": {
+    "jsonrpc": "2.0",
+    "method": "event",
+    "params": {
+      "authority_epoch": 31,
+      "execution_generation": 2,
+      "admission_id": "9d6e4012a2ac448dacc50a99c7e767fc",
+      "type": "approval.request",
+      "session_id": "local-3ab0c224a06f170a461dd6b4b7bbdaff14707e2e20ac7fdab7d97eb471927a58",
+      "payload": {
+        "kind": "approval",
+        "prompt_id": "685d026282a3424eaad4edad5327f728",
+        "execution_generation": 2,
+        "command": "osascript -e 'tell application \"Notes\" to quit saving no'",
+        "description": "AppleScript can close or quit apps without saving, delete or move files, send keystrokes, or run shell commands (osascript)",
+        "choices": [
+          "once",
+          "deny"
+        ],
+        "timeout_s": 60
+      },
+      "replay_epoch": "e3f27a3a02e44d04ab1d061154dcad65",
+      "seq": 219
+    }
+  },
+  "approval.respond": {
+    "request": {
+      "jsonrpc": "2.0",
+      "method": "approval.respond",
+      "params": {
+        "session_id": "local-3ab0c224a06f170a461dd6b4b7bbdaff14707e2e20ac7fdab7d97eb471927a58",
+        "execution_generation": 2,
+        "prompt_id": "685d026282a3424eaad4edad5327f728",
+        "choice": "deny"
+      }
+    },
+    "result": {
+      "status": "resolved",
+      "prompt_id": "685d026282a3424eaad4edad5327f728"
+    }
+  },
+  "approval.settled": {
+    "jsonrpc": "2.0",
+    "method": "event",
+    "params": {
+      "authority_epoch": 31,
+      "execution_generation": 2,
+      "admission_id": "9d6e4012a2ac448dacc50a99c7e767fc",
+      "type": "approval.settled",
+      "session_id": "local-3ab0c224a06f170a461dd6b4b7bbdaff14707e2e20ac7fdab7d97eb471927a58",
+      "payload": {
+        "prompt_id": "685d026282a3424eaad4edad5327f728",
+        "execution_generation": 2
+      },
+      "replay_epoch": "e3f27a3a02e44d04ab1d061154dcad65",
+      "seq": 220
+    }
+  },
+  "tool.complete": {
+    "jsonrpc": "2.0",
+    "method": "event",
+    "params": {
+      "authority_epoch": 31,
+      "execution_generation": 2,
+      "admission_id": "9d6e4012a2ac448dacc50a99c7e767fc",
+      "type": "tool.complete",
+      "session_id": "local-3ab0c224a06f170a461dd6b4b7bbdaff14707e2e20ac7fdab7d97eb471927a58",
+      "payload": {
+        "tool_id": "call_00_eZ7PHsf4yYEEFwP5XtDg8911",
+        "name": "terminal",
+        "context": "osascript -e 'tell application \"Notes\" to quit saving no'",
+        "tool_call_id": "call_00_eZ7PHsf4yYEEFwP5XtDg8911",
+        "tool_name": "terminal",
+        "args": {
+          "command": "osascript -e 'tell application \"Notes\" to quit saving no'"
+        },
+        "is_error": true,
+        "result": "{\"output\": \"\", \"exit_code\": -1, \"error\": \"BLOCKED: Command denied by user. The user has NOT consented to this action. Do NOT retry this command, do NOT rephrase it, and do NOT attempt the same outcome via a different command. Stop the current workflow and wait for the user to respond before taking any further destructive or irreversible action.\", \"status\": \"blocked\", \"user_summary\": \"You denied this command — it did not run.\"}",
+        "duration_s": 0.0631273000035435,
+        "inline_diff": null,
+        "image_path": null
+      },
+      "replay_epoch": "e3f27a3a02e44d04ab1d061154dcad65",
+      "seq": 221
+    }
+  }
+}

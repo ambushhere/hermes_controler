@@ -26,6 +26,27 @@ typedef struct {
 
 #define HD_SESS_MAX 4
 
+/* Карточка запроса агента (поле `ask`): подтверждение или уточнение. Размеры - с запасом на кириллицу
+ * (2 байта на знак) и многоточие: мост режет text до 72 знаков, detail до 120, k до 8, t до 20. */
+typedef enum { ASK_APPROVAL, ASK_CLARIFY } hd_ask_kind_t;
+
+typedef struct {
+    char k[36];        /* что вернуть в choose */
+    char t[48];        /* надпись на кнопке */
+} hd_choice_t;
+
+#define HD_CHOICES_MAX 3
+
+typedef struct {
+    bool has;          /* поле ask было в снимке: карточка на экране */
+    hd_ask_kind_t kind;
+    char id[48];       /* id запроса; мост сверяет его в choose */
+    char text[160];
+    char detail[256];
+    hd_choice_t choice[HD_CHOICES_MAX];
+    uint8_t choice_n;
+} hd_ask_t;
+
 typedef struct {
     hd_state_t state;
     bool has_ctx;
@@ -42,10 +63,15 @@ typedef struct {
     hd_sess_t sess[HD_SESS_MAX];
     uint8_t sess_n;
     hd_theme_t theme;
+    hd_ask_t ask;
 } hd_snapshot_t;
 
 /* Разобрать одну строку JSON. false - строка битая или не версии 1; *out при этом не меняется. */
 bool hd_parse(const char *line, size_t len, hd_snapshot_t *out);
+
+/* Событие касания кнопки карточки: {"v":1,"ev":"choose","id":...,"choice":...}\n в buf.
+ * Возвращает длину строки или 0, если не влезло (тогда ничего не отправлять). */
+size_t hd_format_choose(char *buf, size_t cap, const char *id, const char *choice);
 
 typedef struct {
     char buf[4096];

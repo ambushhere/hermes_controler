@@ -75,3 +75,35 @@ def test_replay_reads_trace(tmp_path):
     steps = list(sim.replay(path))
     assert [round(delay, 1) for delay, _ in steps] == [0.0, 1.0, 1.5]
     assert [snap.state for _, snap in steps] == ["working", "working", "idle"]
+
+
+def test_ask_card_overlays_screen_with_two_buttons():
+    snap = from_dict(SAMPLES["ask"])
+    ops = sim.layout(snap)
+    t = texts(ops)
+    assert "РАЗРЕШИТЬ?" in t and "РАБОТАЮ" not in t                # карточка поверх темы
+    assert any("osascript" in line for line in t)
+    assert [op.tag for op in ops if op.tag.startswith("ask_btn:")] == ["ask_btn:once", "ask_btn:deny"]
+    assert {op.text for op in ops if op.tag == "ask_label"} == {"Разрешить", "Нет"}
+
+
+def test_hit_button_maps_taps_to_keys():
+    snap = from_dict(SAMPLES["ask"])
+    (k1, x1, y1, w1, h1), (k2, x2, y2, w2, h2) = sim.ask_buttons(snap)
+    assert sim.hit_button(snap, x1 + w1 / 2, y1 + h1 / 2) == "once"
+    assert sim.hit_button(snap, x2 + 1, y2 + h2 - 1) == "deny"
+    assert sim.hit_button(snap, x1 + w1 / 2, 60) is None                    # по тексту - ничего
+
+
+def test_long_ask_text_is_clipped_to_the_card():
+    snap = from_dict({**SAMPLES["ask"], "ask": {**SAMPLES["ask"]["ask"], "text": "ш" * 72, "detail": "щ" * 120}})
+    ops = sim.layout(snap)
+    assert len([op for op in ops if op.tag == "ask_text"]) == 3
+    for op in ops:
+        assert 0 <= op.x and op.x + op.w <= sim.W and 0 <= op.y and op.y + op.h <= sim.H, op
+    assert max(op.y + op.h for op in ops if op.tag == "ask_detail") <= sim.ASK_BTN_Y
+
+
+def test_error_screen_beats_ask_card():
+    snap = from_dict({**SAMPLES["error"], "ask": SAMPLES["ask"]["ask"]})
+    assert "НЕТ СВЯЗИ" in texts(sim.layout(snap))

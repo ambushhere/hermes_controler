@@ -24,6 +24,13 @@ TEXT_MAX = 240
 LAST_MAX = 30
 FEED_MAX = 5
 LINE_MAX = 3072
+ASK_KINDS = ("approval", "clarify")
+ASK_ID_MAX = 40
+ASK_TEXT_MAX = 72              # 3 строки по 24 знака кеглем 20 px
+ASK_DETAIL_MAX = 120           # 4 строки по 30 знаков кеглем 16 px
+ASK_CHOICES_MAX = 3
+ASK_KEY_MAX = 8
+ASK_LABEL_MAX = 20
 
 _EXTRA = "«»…—№"
 _SPACE = re.compile(r"\s+")
@@ -70,6 +77,31 @@ class SessionRow:
 
 
 @dataclass
+class AskChoice:
+    """Кнопка карточки: key возвращается в событии choose, label написан на кнопке."""
+    key: str
+    label: str
+
+
+@dataclass
+class Ask:
+    """Открытый запрос агента к человеку (подтверждение или уточнение): карточка поверх темы."""
+    id: str
+    kind: str = "approval"
+    text: str = ""
+    detail: str = ""
+    choices: list[AskChoice] = field(default_factory=list)
+
+    def to_dict(self) -> dict:
+        return {"id": clean(self.id, ASK_ID_MAX),
+                "kind": self.kind if self.kind in ASK_KINDS else ASK_KINDS[0],
+                "text": clean(self.text, ASK_TEXT_MAX),
+                "detail": clean(self.detail, ASK_DETAIL_MAX),
+                "choices": [{"k": clean(c.key, ASK_KEY_MAX), "t": clean(c.label, ASK_LABEL_MAX)}
+                            for c in self.choices[:ASK_CHOICES_MAX]]}
+
+
+@dataclass
 class Snapshot:
     state: str = "idle"
     ctx: Ctx | None = None
@@ -82,6 +114,7 @@ class Snapshot:
     title: str = ""
     sess: list[SessionRow] = field(default_factory=list)
     theme: str = "orb"
+    ask: Ask | None = None
 
     def to_dict(self) -> dict:
         if self.state not in STATES:
@@ -90,7 +123,7 @@ class Snapshot:
         if self.ctx is not None:
             ctx = {"used": max(0, int(self.ctx.used)), "max": max(0, int(self.ctx.max)),
                    "pct": min(100, max(0, int(self.ctx.pct)))}
-        return {
+        data = {
             "v": 1,
             "state": self.state,
             "ctx": ctx,
@@ -108,6 +141,9 @@ class Snapshot:
                      for row in self.sess[:SESS_MAX]],
             "theme": self.theme if self.theme in THEMES else THEMES[0],
         }
+        if self.ask is not None:            # нет запроса - нет поля: снимки без карточки не меняются
+            data["ask"] = self.ask.to_dict()
+        return data
 
     def to_line(self) -> bytes:
         line = json.dumps(self.to_dict(), ensure_ascii=False, separators=(",", ":")).encode("utf-8") + b"\n"
@@ -116,7 +152,7 @@ class Snapshot:
 
 
 def from_dict(data: dict) -> Snapshot:
-    ctx = data.get("ctx")
+    ctx, ask = data.get("ctx"), data.get("ask")
     return Snapshot(
         state=data.get("state", "idle"),
         ctx=Ctx(ctx["used"], ctx["max"], ctx["pct"]) if ctx else None,
@@ -130,4 +166,7 @@ def from_dict(data: dict) -> Snapshot:
         sess=[SessionRow(r.get("t", ""), r.get("s", "idle"), r.get("a", ""), r.get("n", 0), bool(r.get("sel")))
               for r in data.get("sess", []) if isinstance(r, dict)],
         theme=data.get("theme", "orb"),
+        ask=Ask(ask.get("id", ""), ask.get("kind", "approval"), ask.get("text", ""), ask.get("detail", ""),
+                [AskChoice(c.get("k", ""), c.get("t", "")) for c in ask.get("choices", []) if isinstance(c, dict)])
+        if isinstance(ask, dict) else None,
     )

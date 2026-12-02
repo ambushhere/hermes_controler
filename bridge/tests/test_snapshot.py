@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from hermes_desk.snapshot import Ctx, FeedItem, SessionRow, Snapshot, clean, from_dict
+from hermes_desk.snapshot import Ask, AskChoice, Ctx, FeedItem, SessionRow, Snapshot, clean, from_dict
 
 SAMPLES = sorted(glob.glob(str(Path(__file__).parents[2] / "protocol" / "samples" / "*.json")))
 
@@ -65,9 +65,30 @@ def test_samples_roundtrip(path):
     assert json.loads(from_dict(original).to_line()) == original
 
 
-def test_eight_samples_present():
-    assert len(SAMPLES) == 8
+def test_nine_samples_present():
+    assert len(SAMPLES) == 9                     # восемь экранов макета + карточка запроса (ask.json)
 
 
 def test_unknown_theme_falls_back_to_orb():
     assert json.loads(Snapshot("idle", None, "", [], 0, 0, "", "", theme="neon").to_line())["theme"] == "orb"
+
+
+def test_no_ask_means_no_field():
+    assert "ask" not in json.loads(Snapshot("idle").to_line())     # старые снимки не меняются
+
+
+def test_ask_limits_and_worst_case_line():
+    s = Snapshot("working", Ctx(114000, 200000, 57), "з" * 100,
+                 [FeedItem("ok", "д" * 40, "а" * 99)] * 9, 4, 72, "т" * 999, "л" * 99,
+                 "н" * 99, [SessionRow("с" * 99, "working", "д" * 99, 7, True)] * 9,
+                 ask=Ask("ж" * 99, "clarify", "в" * 999, "д" * 999, [AskChoice("к" * 99, "м" * 99)] * 5))
+    line = s.to_line()
+    a = json.loads(line)["ask"]
+    assert len(line) <= 3072                                    # с карточкой худший случай тоже влезает
+    assert len(a["id"]) == 40 and len(a["text"]) == 72 and len(a["detail"]) == 120
+    assert len(a["choices"]) == 3 and len(a["choices"][0]["k"]) == 8 and len(a["choices"][0]["t"]) == 20
+
+
+def test_ask_unknown_kind_falls_back_to_approval():
+    d = json.loads(Snapshot("idle", ask=Ask("x", "poll", "?")).to_line())
+    assert d["ask"] == {"id": "x", "kind": "approval", "text": "?", "detail": "", "choices": []}

@@ -351,6 +351,120 @@ static bool parse_sess(cur_t *c, hd_snapshot_t *s, int depth) {
     }
 }
 
+static bool parse_choice(cur_t *c, hd_choice_t *ch, int depth) {
+    if (!eat(c, '{')) return false;
+    memset(ch, 0, sizeof *ch);
+    if (eat(c, '}')) return true;
+    for (;;) {
+        char key[8];
+        if (!str(c, key, sizeof key) || !eat(c, ':')) return false;
+        if (!strcmp(key, "k")) {
+            if (!str(c, ch->k, sizeof ch->k)) return false;
+        } else if (!strcmp(key, "t")) {
+            if (!str(c, ch->t, sizeof ch->t)) return false;
+        } else if (!skip(c, depth + 1)) {
+            return false;
+        }
+        if (eat(c, ',')) continue;
+        return eat(c, '}');
+    }
+}
+
+static bool parse_choices(cur_t *c, hd_ask_t *a, int depth) {
+    if (!eat(c, '[')) return false;
+    a->choice_n = 0;
+    if (eat(c, ']')) return true;
+    for (;;) {
+        hd_choice_t ch;
+        if (!parse_choice(c, &ch, depth + 1)) return false;
+        /* кнопка без ключа ответить не может; лишние кнопки отбрасываются */
+        if (ch.k[0] != 0 && a->choice_n < HD_CHOICES_MAX) a->choice[a->choice_n++] = ch;
+        if (eat(c, ',')) continue;
+        return eat(c, ']');
+    }
+}
+
+static bool parse_ask(cur_t *c, hd_ask_t *a, int depth) {
+    memset(a, 0, sizeof *a);
+    if (lit(c, "null")) return true;
+    if (!eat(c, '{')) return false;
+    if (!eat(c, '}')) {
+        for (;;) {
+            char key[8];
+            if (!str(c, key, sizeof key) || !eat(c, ':')) return false;
+            if (!strcmp(key, "id")) {
+                if (!str(c, a->id, sizeof a->id)) return false;
+            } else if (!strcmp(key, "kind")) {
+                char kind[12];
+                if (!str(c, kind, sizeof kind)) return false;
+                a->kind = !strcmp(kind, "clarify") ? ASK_CLARIFY : ASK_APPROVAL;
+            } else if (!strcmp(key, "text")) {
+                if (!str(c, a->text, sizeof a->text)) return false;
+            } else if (!strcmp(key, "detail")) {
+                if (!str(c, a->detail, sizeof a->detail)) return false;
+            } else if (!strcmp(key, "choices")) {
+                if (!parse_choices(c, a, depth + 1)) return false;
+            } else if (!skip(c, depth + 1)) {
+                return false;
+            }
+            if (eat(c, ',')) continue;
+            if (!eat(c, '}')) return false;
+            break;
+        }
+    }
+    a->has = a->id[0] != 0;      /* без id ответить нельзя: такой карточки нет */
+    return true;
+}
+
+static size_t put_json_str(char *dst, size_t cap, size_t n, const char *s) {
+    if (n == 0 || n >= cap) return 0;
+    for (; *s; s++) {
+        unsigned char ch = (unsigned char) *s;
+        char esc[7];
+        size_t k;
+        if (ch == '"' || ch == '\\') {
+            esc[0] = '\\';
+            esc[1] = (char) ch;
+            k = 2;
+        } else if (ch < 0x20) {
+            static const char hex[] = "0123456789abcdef";
+            memcpy(esc, "\\u00", 4);
+            esc[4] = hex[ch >> 4];
+            esc[5] = hex[ch & 15];
+            k = 6;
+        } else {
+            esc[0] = (char) ch;
+            k = 1;
+        }
+        if (n + k >= cap) return 0;
+        memcpy(dst + n, esc, k);
+        n += k;
+    }
+    return n;
+}
+
+static size_t put_raw(char *dst, size_t cap, size_t n, const char *s) {
+    size_t k = strlen(s);
+    if (n + k >= cap) return 0;
+    memcpy(dst + n, s, k);
+    return n + k;
+}
+
+size_t hd_format_choose(char *buf, size_t cap, const char *id, const char *choice) {
+    if (buf == NULL || cap == 0 || id == NULL || choice == NULL) return 0;
+    size_t n = put_raw(buf, cap, 0, "{\"v\":1,\"ev\":\"choose\",\"id\":\"");
+    n = put_json_str(buf, cap, n, id);
+    if (n) n = put_raw(buf, cap, n, "\",\"choice\":\"");
+    if (n) n = put_json_str(buf, cap, n, choice);
+    if (n) n = put_raw(buf, cap, n, "\"}\n");
+    if (n == 0) {
+        buf[0] = 0;
+        return 0;
+    }
+    buf[n] = 0;
+    return n;
+}
+
 bool hd_parse(const char *line, size_t len, hd_snapshot_t *out) {
     if (line == NULL || out == NULL) return false;
     hd_snapshot_t s;
@@ -394,6 +508,8 @@ bool hd_parse(const char *line, size_t len, hd_snapshot_t *out) {
                 if (!str(&c, s.title, sizeof s.title)) return false;
             } else if (!strcmp(key, "sess")) {
                 if (!parse_sess(&c, &s, 1)) return false;
+            } else if (!strcmp(key, "ask")) {
+                if (!parse_ask(&c, &s.ask, 1)) return false;
             } else if (!skip(&c, 1)) {
                 return false;
             }

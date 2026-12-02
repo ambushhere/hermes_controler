@@ -6,6 +6,7 @@ Hermes Desktop синтезирует сигнал в WebAudio (apps/desktop/src
 на маленьком динамике платы его почти не слышно.
 
 Сигнал звучит на `message.complete` любой видимой сессии; одна и та же сессия - не чаще раза в 2 с.
+Новый запрос агента (подтверждение, уточнение) - тот же сигнал дважды подряд: «нужен ты», а не «готово».
 """
 from __future__ import annotations
 
@@ -22,6 +23,7 @@ SOUNDS = Path(__file__).with_name("sounds")
 DEFAULT_VARIANT = 1
 VARIANTS = range(1, 15)
 REPEAT_S = 2.0
+ATTENTION_GAP_S = 0.12
 _API_RANK = {"mme": 0, "windows directsound": 1, "windows wasapi": 2}
 
 
@@ -71,23 +73,35 @@ class Chime:
         self._background = background
         self._last: dict[str, float] = {}
         self._sound = load(variant) if self.enabled else None
+        self._double = None
+        if self._sound is not None:
+            pcm, rate = self._sound
+            gap = b"\x00\x00" * int(rate * ATTENTION_GAP_S)
+            self._double = (pcm + gap + pcm, rate)
 
     def turn_done(self, session_id: str | None) -> bool:
         """Ход в сессии закончился. True, если сигнал запущен."""
+        return self._ring("done:" + (session_id or ""), self._sound)
+
+    def attention(self, session_id: str | None) -> bool:
+        """Агент ждёт решения человека (новый запрос). True, если сигнал запущен."""
+        return self._ring("ask:" + (session_id or ""), self._double)
+
+    def _ring(self, key: str, sound) -> bool:
         if not self.enabled:
             return False
-        now, key = self._clock(), session_id or ""
+        now = self._clock()
         if now - self._last.get(key, -REPEAT_S) < REPEAT_S:      # повтор того же события - тихо
             return False
         self._last[key] = now
         if self._background:
-            threading.Thread(target=self._play, name="chime", daemon=True).start()
+            threading.Thread(target=self._play, args=(sound,), name="chime", daemon=True).start()
         else:
-            self._play()
+            self._play(sound)
         return True
 
-    def _play(self) -> None:
-        pcm, rate = self._sound
+    def _play(self, sound) -> None:
+        pcm, rate = sound
         try:
             self._player(pcm, rate, self._device)
         except Exception as exc:  # noqa: BLE001 - нет динамика - нет звука, мост работает дальше

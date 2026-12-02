@@ -67,3 +67,12 @@ def test_bridge_chimes_for_focus_and_other_sessions():
     b.on_other_event("b", "message.complete", {"text": "тоже"})
     b.on_gateway_event("tool.start", {"tool_id": "1", "name": "patch"})
     assert len(played) == 2
+
+
+def test_attention_is_double_chime_once_per_session_burst():
+    clock = Clock()
+    c, played = chime(clock)
+    pcm, _ = load(1)
+    assert c.attention("a") is True and c.attention("a") is False
+    assert c.turn_done("a") is True                       # «готово» и «нужен ты» не глушат друг друга
+    assert played[0][0] > 2 * len(pcm) and played[1][0] == len(pcm)

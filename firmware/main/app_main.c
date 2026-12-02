@@ -1,6 +1,7 @@
 /* Hermes Desk: главный цикл.
  *
  * USB CDC -> строки -> hd_parse -> экран. Тач -> tap/hold/swipe -> CDC. 5 с без валидного снимка -> "НЕТ СВЯЗИ С ПК".
+ * Пока на экране карточка запроса (`ask`), касание кнопки -> choose, мимо кнопок - ничего, свайп не листает темы.
  * Звук (USB Audio) добавляется отдельным этапом: см. firmware/README.md.
  */
 #include <stdio.h>
@@ -15,13 +16,14 @@
 #include "tinyusb.h"
 #include "tusb_cdc_acm.h"
 
+#include "ask_logic.h"
 #include "audio_io.h"
 #include "input.h"
 #include "proto.h"
 #include "ui.h"
 #include "usb_composite.h"
 
-#define FW_VERSION "0.4.0"
+#define FW_VERSION "0.5.0"
 #define LINK_TIMEOUT_MS 5000
 #define BACKLIGHT_PCT 60
 
@@ -74,16 +76,28 @@ static void usb_start(void) {
     ESP_ERROR_CHECK(tusb_cdc_acm_init(&acm));
 }
 
-static bool screen_touched(int *x) {
+static bool screen_touched(int *x, int *y) {
     lv_indev_t *indev = lv_indev_get_next(NULL);
     bool down = indev != NULL && lv_indev_get_state(indev) == LV_INDEV_STATE_PRESSED;
-    *x = -1;
+    *x = *y = -1;
     if (down) {
         lv_point_t p;
         lv_indev_get_point(indev, &p);
         *x = p.x;
+        *y = p.y;
     }
     return down;
+}
+
+/* Касание карточки: ответ кнопкой под пальцем (одна отправка на карточку, см. ask_logic.h). */
+static void choose(hd_ask_tap_t *taps, const hd_ask_t *ask, uint32_t now) {
+    int x, y;
+    if (!input_press_point(&x, &y)) return;
+    int i = hd_ask_tap(taps, ask, x, y, now);
+    if (i < 0) return;
+    char line[160];
+    if (hd_format_choose(line, sizeof line, ask->id, ask->choice[i].k)) cdc_send(line);
+    ESP_LOGI(TAG, "choose %s -> %s", ask->id, ask->choice[i].k);
 }
 
 void app_main(void) {
@@ -102,6 +116,9 @@ void app_main(void) {
     static hd_snapshot_t snap;
     uint32_t last_ok = now_ms();
     bool no_link_shown = true;
+    static hd_ask_tap_t taps;
+    int marked = -1;
+    hd_ask_tap_reset(&taps);
     input_reset();
 
     for (;;) {
@@ -130,14 +147,26 @@ void app_main(void) {
             no_link_shown = true;
         }
 
-        int x;
-        bool touched = screen_touched(&x);
-        switch (input_feed_xy(touched, x, now_ms())) {
-        case IN_TAP: cdc_send("{\"v\":1,\"ev\":\"tap\"}\n"); break;
+        int x, y;
+        uint32_t now = now_ms();
+        bool card = !no_link_shown && snap.ask.has && snap.state != ST_ERROR;
+        bool touched = screen_touched(&x, &y);
+        switch (input_feed_pt(touched, x, y, now)) {
+        case IN_TAP:
+            if (card) choose(&taps, &snap.ask, now);
+            else cdc_send("{\"v\":1,\"ev\":\"tap\"}\n");
+            break;
         case IN_HOLD: cdc_send("{\"v\":1,\"ev\":\"hold\"}\n"); break;
-        case IN_SWIPE_LEFT: cdc_send("{\"v\":1,\"ev\":\"swipe\",\"dir\":\"left\"}\n"); break;
-        case IN_SWIPE_RIGHT: cdc_send("{\"v\":1,\"ev\":\"swipe\",\"dir\":\"right\"}\n"); break;
+        case IN_SWIPE_LEFT: if (!card) cdc_send("{\"v\":1,\"ev\":\"swipe\",\"dir\":\"left\"}\n"); break;
+        case IN_SWIPE_RIGHT: if (!card) cdc_send("{\"v\":1,\"ev\":\"swipe\",\"dir\":\"right\"}\n"); break;
         default: break;
+        }
+        int pending = card ? hd_ask_pending(&taps, &snap.ask, now) : -1;
+        if (pending != marked) {                       /* подсветка нажатой кнопки, пока мост не ответил */
+            bsp_display_lock(0);
+            ui_mark_choice(pending);
+            bsp_display_unlock();
+            marked = pending;
         }
         vTaskDelay(pdMS_TO_TICKS(20));
     }

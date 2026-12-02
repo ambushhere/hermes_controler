@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "../main/ask_logic.h"
 #include "../main/audio_logic.h"
 #include "../main/input.h"
 #include "../main/proto.h"
@@ -61,7 +62,93 @@ static void test_samples(void) {
     CHECK(s.sess[2].s == ST_WORKING && s.sess[2].n == 3 && strcmp(s.sess[2].a, "Ищу в сети") == 0);
     CHECK(strcmp(s.sess[2].t, "Обзор Hetzner") == 0);
     s = parse_sample("error");
-    CHECK(s.state == ST_ERROR && !s.has_ctx);
+    CHECK(s.state == ST_ERROR && !s.has_ctx && !s.ask.has);
+    s = parse_sample("ask");
+    CHECK(s.ask.has && s.ask.kind == ASK_APPROVAL && strcmp(s.ask.id, "685d026282a3424eaad4edad5327f728") == 0);
+    CHECK(strcmp(s.ask.text, "osascript -e 'tell application \"Notes\" to quit saving no'") == 0);
+    CHECK(strncmp(s.ask.detail, "AppleScript can close", 21) == 0);
+    CHECK(s.ask.choice_n == 2 && strcmp(s.ask.choice[0].k, "once") == 0 && strcmp(s.ask.choice[0].t, "Разрешить") == 0);
+    CHECK(strcmp(s.ask.choice[1].k, "deny") == 0 && strcmp(s.ask.choice[1].t, "Нет") == 0);
+    CHECK(s.state == ST_WORKING && s.feed_n == 1);           /* остальной снимок разобран как обычно */
+}
+
+static void test_ask(void) {
+    hd_snapshot_t s;
+    CHECK(parse("{\"v\":1,\"state\":\"idle\",\"ask\":{\"id\":\"c1\",\"kind\":\"clarify\",\"text\":\"Удалить?\","
+                "\"choices\":[{\"k\":\"1\",\"t\":\"да\"},{\"t\":\"без ключа\"},{\"k\":\"2\",\"t\":\"нет\",\"x\":[1]},"
+                "{\"k\":\"3\",\"t\":\"c\"},{\"k\":\"4\",\"t\":\"d\"}],\"future\":{\"a\":1}}}", &s));
+    CHECK(s.ask.has && s.ask.kind == ASK_CLARIFY && strcmp(s.ask.text, "Удалить?") == 0 && s.ask.detail[0] == 0);
+    CHECK(s.ask.choice_n == 3 && strcmp(s.ask.choice[1].k, "2") == 0 && strcmp(s.ask.choice[2].k, "3") == 0);
+
+    CHECK(parse("{\"v\":1,\"state\":\"idle\",\"ask\":{\"id\":\"x\",\"kind\":\"poll\",\"choices\":[]}}", &s));
+    CHECK(s.ask.has && s.ask.kind == ASK_APPROVAL && s.ask.choice_n == 0);   /* незнакомый вид - подтверждение */
+    CHECK(parse("{\"v\":1,\"state\":\"idle\",\"ask\":{\"text\":\"нет id\"}}", &s) && !s.ask.has);
+    CHECK(parse("{\"v\":1,\"state\":\"idle\",\"ask\":null}", &s) && !s.ask.has);
+    CHECK(parse("{\"v\":1,\"state\":\"idle\"}", &s) && !s.ask.has);       /* поля нет - карточки нет */
+    CHECK(!parse("{\"v\":1,\"state\":\"idle\",\"ask\":{\"id\":1}}", &s));
+    CHECK(!parse("{\"v\":1,\"state\":\"idle\",\"ask\":[]}", &s));
+
+    char big[1200];                                          /* длинный текст режется по целым знакам */
+    char *p = big + sprintf(big, "{\"v\":1,\"state\":\"idle\",\"ask\":{\"id\":\"q\",\"text\":\"");
+    for (int i = 0; i < 200; i++) p += sprintf(p, "ж");
+    sprintf(p, "\"}}");
+    CHECK(parse(big, &s) && s.ask.has && strlen(s.ask.text) == 158);
+
+    char line[160];
+    size_t n = hd_format_choose(line, sizeof line, "685d0262", "deny");
+    CHECK(n == strlen(line) && strcmp(line, "{\"v\":1,\"ev\":\"choose\",\"id\":\"685d0262\",\"choice\":\"deny\"}\n") == 0);
+    n = hd_format_choose(line, sizeof line, "a\"b\\c\n", "1");
+    CHECK(n && strcmp(line, "{\"v\":1,\"ev\":\"choose\",\"id\":\"a\\\"b\\\\c\\u000a\",\"choice\":\"1\"}\n") == 0);
+    CHECK(hd_format_choose(line, 40, "685d026282a3424eaad4edad5327f728", "deny") == 0 && line[0] == 0);
+    CHECK(hd_format_choose(line, 0, "x", "y") == 0);
+}
+
+static void test_ask_buttons(void) {
+    hd_rect_t a = hd_ask_button(2, 0), b = hd_ask_button(2, 1);
+    CHECK(a.x == 10 && a.w == 146 && b.x == 164 && b.w == 146 && a.y == 186 && a.h == 46);   /* как в симуляторе */
+    CHECK(b.x + b.w == 310);
+    hd_rect_t c = hd_ask_button(3, 2);
+    CHECK(c.x + c.w <= 310 && c.x > 200);
+    CHECK(hd_ask_button_at(2, 80, 200) == 0 && hd_ask_button_at(2, 240, 230) == 1);
+    CHECK(hd_ask_button_at(2, 159, 200) == 0 && hd_ask_button_at(2, 160, 200) == 1);    /* зазор делится пополам */
+    CHECK(hd_ask_button_at(2, 0, 200) == 0 && hd_ask_button_at(2, 319, 239) == 1);      /* края экрана тоже */
+    CHECK(hd_ask_button_at(2, 80, 176) == 0 && hd_ask_button_at(2, 80, 173) == -1);     /* чуть выше - засчитано */
+    CHECK(hd_ask_button_at(2, 80, 100) == -1 && hd_ask_button_at(0, 80, 200) == -1 && hd_ask_button_at(4, 80, 200) == -1);
+    CHECK(hd_ask_button_at(3, 110, 200) == 1 && hd_ask_button_at(1, 300, 200) == 0);
+
+    hd_snapshot_t s = parse_sample("ask");
+    hd_ask_tap_t st;
+    hd_ask_tap_reset(&st);
+    CHECK(hd_ask_tap(&st, &s.ask, 160, 60, 1000) == -1);            /* по тексту - ничего */
+    CHECK(hd_ask_pending(&st, &s.ask, 1000) == -1);
+    CHECK(hd_ask_tap(&st, &s.ask, 240, 210, 1000) == 1);            /* «Нет» */
+    CHECK(hd_ask_pending(&st, &s.ask, 1500) == 1);
+    CHECK(hd_ask_tap(&st, &s.ask, 80, 210, 1500) == -1);            /* второе касание не шлёт второй ответ */
+    CHECK(hd_ask_pending(&st, &s.ask, 1000 + HD_ASK_RETRY_MS) == -1);
+    CHECK(hd_ask_tap(&st, &s.ask, 80, 210, 1000 + HD_ASK_RETRY_MS) == 0);   /* мост не принял - можно снова */
+    hd_ask_t other = s.ask;
+    strcpy(other.id, "new");
+    CHECK(hd_ask_pending(&st, &other, 1000 + HD_ASK_RETRY_MS) == -1);      /* новая карточка не подсвечена */
+    CHECK(hd_ask_tap(&st, &other, 240, 210, 1000 + HD_ASK_RETRY_MS + 1) == 1);
+    other.choice_n = 0;
+    hd_ask_tap_reset(&st);
+    CHECK(hd_ask_tap(&st, &other, 80, 210, 0) == -1);                /* карточка без кнопок */
+    other.has = false;
+    other.choice_n = 2;
+    CHECK(hd_ask_tap(&st, &other, 80, 210, 0) == -1);
+}
+
+static void test_press_point(void) {
+    int x, y;
+    input_reset();
+    CHECK(!input_press_point(&x, &y));
+    CHECK(input_feed_pt(true, 240, 210, 0) == IN_NONE);
+    CHECK(input_feed_pt(true, 250, 220, 50) == IN_NONE);            /* палец поехал: точка - где коснулся */
+    CHECK(input_feed_pt(false, -1, -1, 100) == IN_NONE && input_feed_pt(false, -1, -1, 230) == IN_TAP);
+    CHECK(input_press_point(&x, &y) && x == 240 && y == 210);
+    input_reset();                                                   /* первый отсчёт без координат */
+    CHECK(input_feed_pt(true, -1, -1, 0) == IN_NONE && input_feed_pt(true, 30, 200, 20) == IN_NONE);
+    CHECK(input_press_point(&x, &y) && x == 30 && y == 200);
 }
 
 static void test_minimal_and_null_ctx(void) {
@@ -306,6 +393,9 @@ int main(void) {
     test_linebuf();
     test_input();
     test_swipe();
+    test_ask();
+    test_ask_buttons();
+    test_press_point();
     printf("ALL PASSED (%d checks)\n", checks);
     return 0;
 }

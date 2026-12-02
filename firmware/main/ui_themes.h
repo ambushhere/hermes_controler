@@ -15,3 +15,9 @@ void ui_orb_init(lv_obj_t *parent);     /* «Орб»: крупный аними
 void ui_orb_show(const hd_snapshot_t *s);
 void ui_orb_no_link(void);
 void ui_orb_set_active(bool on);
+
+/* Карточка запроса агента: поверх тем, пока в снимке есть `ask` (ui_ask.c). */
+void ui_ask_init(lv_obj_t *parent);     /* создавать последней: её контейнер должен быть сверху */
+void ui_ask_show(const hd_snapshot_t *s);
+void ui_ask_set_active(bool on);
+void ui_ask_pending(int idx);           /* подсветить нажатую кнопку (ответ отправлен) или -1 */

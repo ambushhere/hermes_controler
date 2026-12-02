@@ -1,0 +1,141 @@
+diff --git a/tools/environments/local.py b/tools/environments/local.py
+index 259065c04d9..304cf35da48 100644
+--- a/tools/environments/local.py
++++ b/tools/environments/local.py
+@@ -636,6 +636,29 @@ def restore_managed_env(env: dict) -> dict:
+ 
+ 
+ # --- Shell discovery ---
++
++# Git Bash (MSYS) truncates a ``-c`` argument near 8190 chars, so a long per-command wrapper (many
++# snapshot-excluded env names inline a save/restore pair each) lost its tail and every command exited
++# 2 with ``unexpected EOF``. Above this size the script travels in a private file instead: the shell
++# reads it whole, deletes it, and ``eval``s it, which parses exactly as ``-c`` would.
++_WINDOWS_BASH_C_LIMIT = 7000
++_FILE_SCRIPT_RUNNER = ('IFS= read -r -d "" __hermes_wrap_src < "$1"; rm -f -- "$1"; shift; '
++                       'eval "$__hermes_wrap_src"')
++
++
++def _bash_script_args(cmd_string: str, script_dir: str | None) -> tuple[list[str], str | None]:
++    """``-c`` args for *cmd_string*; on Windows a long script goes through a temp file (returned so
++    the caller can remove it if the spawn fails before the shell deletes it)."""
++    if not _IS_WINDOWS or len(cmd_string) <= _WINDOWS_BASH_C_LIMIT:
++        return ["-c", cmd_string], None
++    if script_dir:
++        os.makedirs(script_dir, exist_ok=True)
++    fd, path = tempfile.mkstemp(prefix="hermes-wrap-", suffix=".sh", dir=script_dir or None)
++    with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
++        handle.write(cmd_string)
++    return ["-c", _FILE_SCRIPT_RUNNER, "bash", path.replace("\\", "/")], path
++
++
+ def _find_bash() -> str:
+     """Resolve the shell Hermes runs commands with. Owned by pm (the store
+     is the authority on bundled bash); this is a thin wrapper over
+@@ -1292,7 +1315,9 @@ class LocalEnvironment(BaseEnvironment):
+         if login:
+             cmd_string = _append_dropped_path_entries(cmd_string, run_env.get("PATH", ""))
+             cmd_string = _prepend_shell_init(cmd_string, _resolve_shell_init_files())
+-        args = [bash, *(["-l"] if login else []), "-c", cmd_string]
++        script_dir = os.path.dirname(getattr(self, "_snapshot_path", "") or "") or None
++        script_args, script_file = _bash_script_args(cmd_string, script_dir)
++        args = [bash, *(["-l"] if login else []), *script_args]
+         # Not spawn_owned: an awaited command needs no spawn-ledger entry; own_process_groups below hands
+         # its group to the owner-death supervisor and _wait_for_process releases it.
+         try:
+@@ -1304,6 +1329,11 @@ class LocalEnvironment(BaseEnvironment):
+                 start_new_session=True, cwd=self._spawn_cwd(),
+                 pass_fds=tuple(fd for fd in (secret_fd, source_fd, restore_fd) if fd >= 0),
+                 creationflags=windows_hide_flags() if _IS_WINDOWS else 0)
++        except BaseException:
++            if script_file:
++                with contextlib.suppress(OSError):
++                    os.remove(script_file)
++            raise
+         finally:
+             for fd in (secret_fd, source_fd, restore_fd):
+                 if fd >= 0:
+diff --git a/tests/tools/test_local_env_windows_bash_c_limit.py b/tests/tools/test_local_env_windows_bash_c_limit.py
+new file mode 100644
+index 00000000000..0448c09c0ee
+--- /dev/null
++++ b/tests/tools/test_local_env_windows_bash_c_limit.py
+@@ -0,0 +1,78 @@
++"""Long wrapper scripts on Windows travel through a file, not ``bash -c``.
++
++Git Bash truncates a ``-c`` argument near 8190 chars. A per-command wrapper that inlines many
++snapshot-excluded env names (plugin session env) crossed that, so every terminal command exited 2
++with ``unexpected EOF`` after its output. These run a real Git Bash on the Windows job.
++"""
++
++import os
++import subprocess
++from pathlib import Path
++
++import pytest
++
++from tools.environments import local as local_mod
++from tools.environments.local import _WINDOWS_BASH_C_LIMIT, _bash_script_args, _find_bash
++
++
++@pytest.fixture
++def bash():
++    try:
++        return _find_bash()
++    except AssertionError:  # pm reads the real store; an isolated dev run may refuse it (home_io_guard)
++        candidate = Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "Git" / "bin" / "bash.exe"
++        if not candidate.exists():
++            pytest.skip("no Git Bash")
++        return str(candidate)
++
++
++def _long_script(tail: str) -> str:
++    filler = "\n".join(f"__hermes_pad_{i}=${{HOME+x}}" for i in range(600))
++    assert len(filler) > 9000
++    return f"{filler}\n( {tail} )\n"
++
++
++@pytest.mark.platforms("linux")
++def test_noop_off_windows(tmp_path):
++    script, scripts = _long_script("echo ok"), tmp_path / "scripts"
++    assert _bash_script_args(script, str(scripts)) == (["-c", script], None)
++    assert not scripts.exists()
++
++
++@pytest.mark.platforms("windows")
++def test_short_script_stays_inline(tmp_path):
++    scripts = tmp_path / "scripts"
++    assert _bash_script_args("echo ok", str(scripts)) == (["-c", "echo ok"], None)
++    assert not scripts.exists()
++
++
++@pytest.mark.platforms("windows")
++def test_long_script_runs_whole_and_file_is_removed(tmp_path, bash):
++    script = _long_script("printf '%s|%s' \"$#\" 'tail ran'; exit 7")
++    assert len(script) > _WINDOWS_BASH_C_LIMIT
++    args, path = _bash_script_args(script, str(tmp_path))
++    assert path and os.path.dirname(path) == str(tmp_path)
++    done = subprocess.run([bash, *args], capture_output=True, text=True, timeout=60)
++    assert done.returncode == 7, done.stderr
++    assert done.stdout == "0|tail ran"          # no stray positional parameters reach the script
++    assert not os.path.exists(path)
++
++
++@pytest.mark.platforms("windows")
++def test_long_script_via_c_is_what_breaks(bash):
++    """Guards the premise: if Git Bash stops truncating, the file detour can go."""
++    done = subprocess.run([bash, "-c", _long_script("echo ok")], capture_output=True, text=True, timeout=60)
++    assert done.returncode != 0
++
++
++@pytest.mark.platforms("windows")
++def test_spawn_failure_removes_script(tmp_path, monkeypatch, bash):
++    env = local_mod.LocalEnvironment.__new__(local_mod.LocalEnvironment)
++    env.env, env.cwd = {}, str(tmp_path)
++    env._snapshot_path = str(tmp_path / "hermes-snap-x.sh")
++    monkeypatch.setattr(local_mod, "_find_bash", lambda: bash)
++    monkeypatch.setattr(local_mod, "_make_run_env", lambda env: dict(os.environ))
++    monkeypatch.setattr(local_mod.subprocess, "Popen", lambda *a, **k: (_ for _ in ()).throw(OSError("boom")))
++    with pytest.raises(OSError):
++        env._run_bash(_long_script("echo ok"))
++    assert not [p for p in tmp_path.iterdir() if p.name.startswith("hermes-wrap-")]
