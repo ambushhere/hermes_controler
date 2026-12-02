@@ -1,7 +1,7 @@
-"""Установка моста: настройка Hermes (с копией конфига), модель стоп-фразы, автозапуск.
+"""Bridge setup: Hermes settings (with a config backup), voice phrase model, autostart.
 
-    python -m hermes_desk.install              установить
-    python -m hermes_desk.install --uninstall  вернуть конфиг Hermes и убрать автозапуск
+    python -m hermes_desk.install [--lang en|ru]   install
+    python -m hermes_desk.install --uninstall      restore the Hermes config and remove autostart
 
 Код Hermes не изменяется: используются только `hermes config set` и копия config.yaml.
 """
@@ -20,25 +20,34 @@ from pathlib import Path
 from typing import Callable
 
 BACKUP_SUFFIX = ".hermes-desk.bak"
-MODEL_NAME = "vosk-model-small-ru-0.22"
-MODEL_URL = f"https://alphacephei.com/vosk/models/{MODEL_NAME}.zip"
+MODELS = {"ru": ("vosk-model-small-ru-0.22", 45), "en": ("vosk-model-small-en-us-0.15", 40)}   # (имя, МБ)
+MODEL_URL = "https://alphacephei.com/vosk/models/{name}.zip"
 STARTUP_NAME = "HermesDesk.vbs"
 
-HERMES_SETTINGS = [
-    # «Эй, Гермес» слушает мост (Vosk, русский). Встроенный wake word Hermes понимает только английское
-    # «hey hermes» и, пока включён, держит микрофон: voice.record от моста получает busy (wake_owned).
-    ("wake_word.enabled", "false"),
-    ("tts.provider", "edge"),
-    ("tts.edge.voice", "ru-RU-DmitryNeural"),
-]
+# «Эй, Гермес» слушает мост (Vosk). Встроенный wake word Hermes, пока включён, держит микрофон: voice.record от
+# моста получает busy (wake_owned). Голос озвучки меняется только для русского: у английского свой по умолчанию.
+HERMES_SETTINGS = {
+    "ru": [("wake_word.enabled", "false"), ("tts.provider", "edge"), ("tts.edge.voice", "ru-RU-DmitryNeural")],
+    "en": [("wake_word.enabled", "false")],
+}
 
 
 def data_dir() -> Path:
     return Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "HermesDesk"
 
 
-def model_dir() -> Path:
-    return data_dir() / "models" / MODEL_NAME
+def model_dir(lang: str = "ru") -> Path:
+    return data_dir() / "models" / MODELS.get(lang, MODELS["en"])[0]
+
+
+def hermes_home() -> Path:
+    """Папка Hermes: HERMES_HOME, иначе %LOCALAPPDATA%\\hermes (Windows), иначе ~/.hermes."""
+    if os.environ.get("HERMES_HOME"):
+        return Path(os.environ["HERMES_HOME"])
+    local = Path(os.environ.get("LOCALAPPDATA", "")) / "hermes"
+    if os.environ.get("LOCALAPPDATA") and (local / "config.yaml").exists():
+        return local
+    return Path.home() / ".hermes"
 
 
 def settings_path() -> Path:
@@ -68,16 +77,16 @@ def _hermes(args: list[str]) -> int:
     return subprocess.run([exe, *args], check=False).returncode
 
 
-def configure_hermes(hermes_home: Path, run: Callable[[list[str]], int] = _hermes) -> None:
+def configure_hermes(hermes_home: Path, run: Callable[[list[str]], int] = _hermes, lang: str = "ru") -> None:
     config = Path(hermes_home) / "config.yaml"
     if not config.exists():
-        raise FileNotFoundError(f"не найден конфиг Hermes: {config}")
+        raise FileNotFoundError(f"Hermes config not found: {config}")
     backup = config.with_name(config.name + BACKUP_SUFFIX)
     if not backup.exists():                       # копия делается один раз и хранит состояние ДО установки
         shutil.copy2(config, backup)
-    for key, value in HERMES_SETTINGS:
+    for key, value in HERMES_SETTINGS.get(lang, HERMES_SETTINGS["en"]):
         if run(["config", "set", key, value]) != 0:
-            raise RuntimeError(f"hermes config set {key} завершился с ошибкой; конфиг можно вернуть: --uninstall")
+            raise RuntimeError(f"hermes config set {key} failed; restore the config with --uninstall")
 
 
 def restore_hermes(hermes_home: Path) -> bool:
@@ -119,14 +128,16 @@ def unregister_logon_task(run=subprocess.run) -> None:
     (startup_dir() / STARTUP_NAME).unlink(missing_ok=True)
 
 
-def download_model(target: Path | None = None) -> Path:
-    target = target or model_dir()
+def download_model(target: Path | None = None, lang: str = "ru") -> Path:
+    target = target or model_dir(lang)
     if target.exists():
         return target
+    name, size = MODELS.get(lang, MODELS["en"])
     target.parent.mkdir(parents=True, exist_ok=True)
-    archive = target.parent / (MODEL_NAME + ".zip")
-    print(f"Скачиваю модель распознавания русских фраз (~45 МБ): {MODEL_URL}")
-    urllib.request.urlretrieve(MODEL_URL, archive)
+    archive = target.parent / (name + ".zip")
+    url = MODEL_URL.format(name=name)
+    print(f"Downloading the voice phrase model (~{size} MB): {url}")
+    urllib.request.urlretrieve(url, archive)
     with zipfile.ZipFile(archive) as zf:
         zf.extractall(target.parent)
     archive.unlink()
@@ -138,25 +149,32 @@ def startup_dir() -> Path:
 
 
 def main() -> None:
+    from . import i18n
+
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--uninstall", action="store_true")
-    parser.add_argument("--no-model", action="store_true", help="не скачивать модель стоп-фразы")
+    parser.add_argument("--no-model", action="store_true", help="don't download the voice phrase model")
+    parser.add_argument("--lang", choices=i18n.LANGS, help="screen and voice language; default: Windows display language")
     args = parser.parse_args()
-    hermes_home = Path.home() / ".hermes"
+    home = hermes_home()
     if args.uninstall:
-        restored = restore_hermes(hermes_home)
+        restored = restore_hermes(home)
         unregister_logon_task()
-        print("Конфиг Hermes возвращён." if restored else "Копии конфига нет — конфиг Hermes не менялся.")
-        print("Автозапуск убран.")
+        print("Hermes config restored." if restored else "No backup found: the Hermes config was not changed.")
+        print("Autostart removed.")
         return
-    configure_hermes(hermes_home)
-    print("Hermes настроен: встроенный wake word выключен, «Эй, Гермес» слушает мост на микрофоне «Hermes Desk».")
+    settings = load_settings()
+    lang = i18n.resolve(args.lang, settings)
+    save_settings({**settings, "lang": lang})
+    configure_hermes(home, lang=lang)
+    phrase = "«Эй, Гермес»" if lang == "ru" else '"Hey Hermes"'
+    print(f"Hermes configured ({home}): built-in wake word off, the bridge listens for {phrase} on \"Hermes Desk\".")
     if not args.no_model:
-        download_model()
+        download_model(lang=lang)
     register_logon_task(Path(sys.executable), Path(__file__).resolve().parents[1])
-    print(f"Автозапуск: задача планировщика «{TASK_NAME}» при входе в Windows")
-    print("\nОсталось вручную (один раз): Параметры Windows → Система → Звук → Микшер громкости →\n"
-          "приложение Hermes → устройство вывода и ввода «Hermes Desk».")
+    print(f"Autostart: Task Scheduler task \"{TASK_NAME}\" at Windows logon. Language: {lang}")
+    print("\nOne manual step: Windows Settings -> System -> Sound -> Volume mixer ->\n"
+          "Hermes app -> output and input device \"Hermes Desk\".")
     if sys.platform == "win32":
         os.startfile("ms-settings:apps-volume")  # noqa: S606 - открывает страницу настроек Windows
 

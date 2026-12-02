@@ -381,6 +381,45 @@ static void test_audio_vol_percent(void) {
     CHECK(audio_vol_percent(-50 * 256, true) == 0);
 }
 
+/* Язык надписей: поле lang снимка и таблица строк обоих языков. */
+static void spec(const char *fmt, char *out) {          /* "%s · шаг %u" -> "su" */
+    for (; *fmt; fmt++)
+        if (*fmt == '%' && fmt[1]) { fmt++; if (*fmt != '%') *out++ = *fmt; }
+    *out = 0;
+}
+
+static void test_lang(void) {
+    hd_snapshot_t s = parse_sample("working");
+    CHECK(s.lang == LANG_RU);
+    s = parse_sample("en/working");
+    CHECK(s.lang == LANG_EN && strcmp(s.feed[3].tool, "Command") == 0);
+    s = parse_sample("en/ask");
+    CHECK(s.lang == LANG_EN && s.ask.has && strcmp(s.ask.choice[0].t, "Allow") == 0);
+    CHECK(parse("{\"v\":1,\"state\":\"idle\"}", &s) && s.lang == LANG_RU);           /* мосты до 0.6.0 */
+    CHECK(parse("{\"v\":1,\"state\":\"idle\",\"lang\":\"de\"}", &s) && s.lang == LANG_RU);
+    CHECK(parse("{\"v\":1,\"state\":\"idle\",\"lang\":\"en\"}", &s) && s.lang == LANG_EN);
+    CHECK(!parse("{\"v\":1,\"state\":\"idle\",\"lang\":7}", &s));
+
+    size_t n = sizeof(hd_strings_t) / sizeof(const char *);
+    for (int lang = 0; lang < HD_LANG_N; lang++) {
+        const char *const *ru = (const char *const *) &HD_STRINGS[LANG_RU];
+        const char *const *t = (const char *const *) &HD_STRINGS[lang];
+        for (size_t i = 0; i < n; i++) {
+            char a[8], b[8];
+            CHECK(t[i] != NULL && t[i][0] != 0);
+            spec(ru[i], a);
+            spec(t[i], b);
+            CHECK(strcmp(a, b) == 0);                      /* те же %s/%u в том же порядке */
+        }
+    }
+    hd_lang_set(LANG_EN);
+    CHECK(hd_lang_get() == LANG_EN && strcmp(hd_str()->title[ST_IDLE], "READY") == 0);
+    hd_lang_set((hd_lang_t) 9);
+    CHECK(hd_lang_get() == LANG_EN);
+    hd_lang_set(LANG_RU);
+    CHECK(strcmp(hd_str()->title[ST_IDLE], "ГОТОВ") == 0);
+}
+
 int main(void) {
     test_audio_slip();
     test_audio_vol_percent();
@@ -396,6 +435,7 @@ int main(void) {
     test_ask();
     test_ask_buttons();
     test_press_point();
+    test_lang();
     printf("ALL PASSED (%d checks)\n", checks);
     return 0;
 }

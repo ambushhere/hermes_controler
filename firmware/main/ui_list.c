@@ -27,6 +27,7 @@ LV_FONT_DECLARE(hd_mono24b);
 #define IND_X 20
 #define IND_Y 17
 #define FRAME_MS 40
+#define META_X 126       /* правее самого длинного заголовка: «ОСТАНОВЛЕН», «LISTENING» */
 
 #define C_BG 0x07120d
 #define C_GREEN 0x5dffa0
@@ -37,8 +38,6 @@ LV_FONT_DECLARE(hd_mono24b);
 #define C_RED 0xff6b5d
 #define C_TRACK 0x143024
 #define C_SEL 0x0c2a1c
-
-static const char *const TITLES[] = {"ГОТОВ", "СЛУШАЮ", "РАБОТАЮ", "ГОВОРЮ", "ОСТАНОВЛЕН", "НЕТ СВЯЗИ"};
 
 static struct {
     lv_obj_t *spin[SPIN], *pulse, *core, *sbar[3];
@@ -88,6 +87,8 @@ static lv_obj_t *text(lv_obj_t *parent, int x, int y, int w, const lv_font_t *fo
     lv_obj_set_style_text_font(l, font, 0);
     lv_obj_set_style_text_color(l, lv_color_hex(color), 0);
     lv_obj_set_style_text_align(l, align, 0);
+    /* однострочные метки: без высоты LONG_DOT/CLIP переносят длинный текст на следующую строку поверх соседей */
+    if (mode != LV_LABEL_LONG_WRAP) lv_obj_set_height(l, lv_font_get_line_height(font));
     lv_label_set_text(l, "");
     return l;
 }
@@ -131,7 +132,7 @@ void ui_list_init(lv_obj_t *parent) {
     ui.core = dot(screen, IND_X, IND_Y, 9, C_GREEN);
 
     ui.title = text(screen, 34, 8, 140, &hd_mono14b, C_GREEN, LV_TEXT_ALIGN_LEFT, LV_LABEL_LONG_CLIP);
-    ui.meta = text(screen, 150, 10, W - PAD - 150, &hd_mono11, C_DIM, LV_TEXT_ALIGN_RIGHT, LV_LABEL_LONG_CLIP);
+    ui.meta = text(screen, META_X, 10, W - PAD - META_X, &hd_mono11, C_DIM, LV_TEXT_ALIGN_RIGHT, LV_LABEL_LONG_CLIP);
     ui.name = text(screen, PAD, 28, W - 2 * PAD, &hd_mono12, C_LIGHT, LV_TEXT_ALIGN_LEFT, LV_LABEL_LONG_DOT);
     ui.bar_track = box(screen, PAD, 46, W - 2 * PAD, 4, C_TRACK);
     ui.bar_fill = box(screen, PAD, 46, 0, 4, C_GREEN);
@@ -154,8 +155,7 @@ void ui_list_init(lv_obj_t *parent) {
 
     ui.divider = box(screen, PAD, 150, W - 2 * PAD, 1, C_TRACK);
     ui.sess_head = text(screen, PAD, 153, 100, &hd_mono11, C_DIM, LV_TEXT_ALIGN_LEFT, LV_LABEL_LONG_CLIP);
-    lv_label_set_text(ui.sess_head, "СЕССИИ");
-    for (int i = 0; i < HD_SESS_MAX; i++) {
+        for (int i = 0; i < HD_SESS_MAX; i++) {
         int y = 170 + i * SROW_H;
         ui.srow_bg[i] = box(screen, 8, y - 3, W - 16, SROW_H - 2, C_SEL);
         ui.sdot[i] = dot(screen, PAD + 3, y + 6, 6, C_DIM);
@@ -237,6 +237,7 @@ static void big_message(const char *big, const lv_font_t *font, uint32_t c, cons
 static void sessions(const hd_snapshot_t *s, int top) {
     lv_obj_set_y(ui.divider, top);
     lv_obj_set_y(ui.sess_head, top + 3);
+    lv_label_set_text(ui.sess_head, hd_str()->sessions);
     show(ui.divider, true);
     show(ui.sess_head, true);
     ui.sess_n = s->sess_n;
@@ -253,9 +254,9 @@ static void sessions(const hd_snapshot_t *s, int top) {
         lv_obj_set_y(ui.sact[i], y);
         fill_of(ui.sdot[i], bad ? C_RED : live ? C_GREEN : C_DIM);
         opa_of(ui.sdot[i], live ? 255 : 150);
-        lv_label_set_text(ui.sname[i], r->t[0] ? r->t : "Новая сессия");
+        lv_label_set_text(ui.sname[i], r->t[0] ? r->t : hd_str()->untitled);
         color_of(ui.sname[i], r->sel ? C_LIGHT : C_DIM);
-        if (busy && r->n) snprintf(buf, sizeof buf, "%s · %u", r->a[0] ? r->a : "работаю", r->n);
+        if (busy && r->n) snprintf(buf, sizeof buf, "%s · %u", r->a[0] ? r->a : hd_str()->row_working, r->n);
         else snprintf(buf, sizeof buf, "%s", r->a);
         lv_label_set_text(ui.sact[i], buf);
         color_of(ui.sact[i], live ? C_GREEN : bad ? C_RED : C_DIM);
@@ -270,6 +271,7 @@ void ui_list_show(const hd_snapshot_t *s) {
     bool warn = s->has_ctx && s->ctx_pct >= WARN_PCT;
     uint32_t dim = warn ? C_AMBER_DIM : C_DIM, main_c = warn ? C_AMBER : C_GREEN;
     uint32_t head_c = (s->state == ST_STOPPED || s->state == ST_ERROR) ? C_RED : s->state == ST_IDLE ? dim : main_c;
+    const hd_strings_t *L = hd_str();
     char buf[160], t[8];
     hide_all();
     ui.link = true;
@@ -277,17 +279,17 @@ void ui_list_show(const hd_snapshot_t *s) {
 
     /* шапка */
     indicator(s->state, head_c);
-    lv_label_set_text(ui.title, TITLES[s->state]);
+    lv_label_set_text(ui.title, L->title[s->state]);
     color_of(ui.title, head_c);
     mmss(t, sizeof t, s->elapsed);
     if (s->state == ST_WORKING || s->state == ST_SPEAKING)
-        if (s->has_ctx) snprintf(buf, sizeof buf, "%s · шаг %u · %u%%", t, s->step, s->ctx_pct);
-        else snprintf(buf, sizeof buf, "%s · шаг %u", t, s->step);
+        if (s->has_ctx) snprintf(buf, sizeof buf, L->meta_step_ctx, t, s->step, s->ctx_pct);
+        else snprintf(buf, sizeof buf, L->meta_step, t, s->step);
     else if (s->has_ctx)
-        snprintf(buf, sizeof buf, "контекст %u%% · %uk/%uk", s->ctx_pct, (unsigned) ((s->ctx_used + 500) / 1000),
+        snprintf(buf, sizeof buf, L->meta_ctx, s->ctx_pct, (unsigned) ((s->ctx_used + 500) / 1000),
                  (unsigned) ((s->ctx_max + 500) / 1000));
     else
-        snprintf(buf, sizeof buf, "контекст —");
+        snprintf(buf, sizeof buf, "%s", L->meta_no_ctx);
     lv_label_set_text(ui.meta, buf);
     color_of(ui.meta, warn ? C_AMBER : C_DIM);
     const char *name = s->title[0] ? s->title : s->task;
@@ -332,7 +334,7 @@ void ui_list_show(const hd_snapshot_t *s) {
             if (run) ui.run_row = j;
         }
         if (k == 0) {
-            lv_label_set_text(ui.hint, "думаю…");
+            lv_label_set_text(ui.hint, L->thinking);
             lv_obj_set_y(ui.hint, BODY_Y + 6);
             show(ui.hint, true);
         }
@@ -349,7 +351,7 @@ void ui_list_show(const hd_snapshot_t *s) {
             fill_of(ui.wave[i], main_c);
             show(ui.wave[i], true);
         }
-        lv_label_set_text(ui.heard, s->text[0] ? s->text : "говори, я слушаю…");
+        lv_label_set_text(ui.heard, s->text[0] ? s->text : L->listen_list);
         color_of(ui.heard, s->text[0] ? C_LIGHT : dim);
         lv_obj_set_y(ui.heard, ui.wave_y + 24);
         lv_obj_set_height(ui.heard, bottom - ui.wave_y - 24);
@@ -358,20 +360,20 @@ void ui_list_show(const hd_snapshot_t *s) {
         break;
     case ST_IDLE:
         if (n_rows) {
-            lv_label_set_text(ui.hint, "скажи «Эй, Гермес» или коснись");
+            lv_label_set_text(ui.hint, L->wake_hint);
             lv_obj_set_y(ui.hint, BODY_Y + 8);
             show(ui.hint, true);
             if (s->last[0]) {
-                snprintf(buf, sizeof buf, "последнее: %s", s->last);
+                snprintf(buf, sizeof buf, L->last, s->last);
                 lv_label_set_text(ui.last, buf);
                 lv_obj_set_y(ui.last, BODY_Y + 30);
                 show(ui.last, true);
             }
         } else {
-            big_message("ГЕРМЕС", &hd_mono24b, main_c, "скажи «Эй, Гермес» или коснись", BODY_Y, bottom);
+            big_message(L->brand, &hd_mono24b, main_c, L->wake_hint, BODY_Y, bottom);
             color_of(ui.sub, dim);
             if (s->last[0]) {
-                snprintf(buf, sizeof buf, "последнее: %s", s->last);
+                snprintf(buf, sizeof buf, L->last, s->last);
                 lv_label_set_text(ui.foot, buf);
                 lv_obj_set_style_text_align(ui.foot, LV_TEXT_ALIGN_LEFT, 0);
                 show(ui.foot, true);
@@ -381,14 +383,14 @@ void ui_list_show(const hd_snapshot_t *s) {
         break;
     case ST_STOPPED:
     case ST_ERROR:
-        big_message(s->state == ST_STOPPED ? "ПРЕРВАНО" : "HERMES НЕ ОТВЕЧАЕТ",
+        big_message(s->state == ST_STOPPED ? L->interrupted : L->no_hermes,
                     s->state == ST_STOPPED ? &hd_mono24b : &hd_mono14b, C_RED, s->last, BODY_Y, bottom);
         color_of(ui.sub, dim);
         foot = false;
         break;
     }
     if (foot) {
-        lv_label_set_text(ui.foot, "«Гермес, стоп» или держи палец");
+        lv_label_set_text(ui.foot, L->stop_hint_list);
         lv_obj_set_style_text_align(ui.foot, LV_TEXT_ALIGN_RIGHT, 0);
         color_of(ui.foot, dim);
         show(ui.foot, true);
@@ -401,11 +403,11 @@ void ui_list_no_link(void) {
     ui.link = false;
     ui.st = ST_ERROR;
     indicator(ST_ERROR, C_RED);
-    lv_label_set_text(ui.title, TITLES[ST_ERROR]);
+    lv_label_set_text(ui.title, hd_str()->title[ST_ERROR]);
     color_of(ui.title, C_RED);
     lv_label_set_text(ui.meta, "");
     lv_obj_set_width(ui.bar_fill, 0);
-    big_message("НЕТ СВЯЗИ С ПК", &hd_mono14b, C_RED, "запусти программу-мост на ПК", BODY_Y, 218);
+    big_message(hd_str()->no_link, &hd_mono14b, C_RED, hd_str()->no_link_sub_list, BODY_Y, 218);
     color_of(ui.sub, C_DIM);
 }
 

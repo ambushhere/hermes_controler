@@ -1,0 +1,27 @@
+{
+ "v": 1,
+ "state": "stopped",
+ "ctx": {
+  "used": 114000,
+  "max": 200000,
+  "pct": 57
+ },
+ "task": "find why the deploy fails",
+ "feed": [],
+ "step": 4,
+ "elapsed": 72,
+ "text": "",
+ "last": "at step 4 — Command",
+ "title": "Why the deploy fails",
+ "sess": [
+  {
+   "t": "Why the deploy fails",
+   "s": "stopped",
+   "a": "",
+   "n": 4,
+   "sel": true
+  }
+ ],
+ "theme": "orb",
+ "lang": "en"
+}

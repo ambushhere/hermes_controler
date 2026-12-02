@@ -1,6 +1,6 @@
-"""Голосовые фразы на русском: «Эй, Гермес» (начать запрос) и «Гермес, стоп» (прервать ход).
+"""Голосовые фразы: «Эй, Гермес» / "Hey Hermes" (начать запрос) и «Гермес, стоп» / "Hermes, stop" (прервать ход).
 
-Офлайн-распознавание Vosk (vosk-model-small-ru) БЕЗ грамматики: с грамматикой из нескольких слов модель
+Офлайн-распознавание Vosk (vosk-model-small-ru или -en-us, по языку моста) БЕЗ грамматики: с грамматикой из нескольких слов модель
 подгоняет любую речь под эти слова («Эй, послушай» превращалось в «эй гермес», фраза про Германию -
 в «гермес гермес стоп»). Свободное распознавание с языковой моделью таких ошибок не давало; фразы ищутся
 в его тексте по соседним словам. Звук никуда не отправляется: наружу выходит только имя сработавшей фразы.
@@ -25,16 +25,24 @@ WAKE, STOP = "wake", "stop"
 # Порядок важен: в «эй гермес стоп» сработает стоп. Падеж «гермеса» распознаётся так же часто, как «гермес».
 _W = r"(?<!\S)"
 _E = r"(?!\S)"
-PHRASES: tuple[tuple[str, re.Pattern[str]], ...] = (
-    (STOP, re.compile(_W + r"гермес[а-я]*\s+стоп" + _E)),
-    (WAKE, re.compile(_W + r"эй\s+гермес[а-я]*" + _E)),
-)
+# Английская модель пишет имя по-разному («hermes», «hermes'», «herme's»), допускаем хвост из букв и апострофа.
+_HERMES_EN = r"her\s?mes[a-z']*"
+PHRASES: dict[str, tuple[tuple[str, re.Pattern[str]], ...]] = {
+    "ru": (
+        (STOP, re.compile(_W + r"гермес[а-я]*\s+стоп" + _E)),
+        (WAKE, re.compile(_W + r"эй\s+гермес[а-я]*" + _E)),
+    ),
+    "en": (
+        (STOP, re.compile(_W + _HERMES_EN + r"\s+stop" + _E)),
+        (WAKE, re.compile(_W + r"(?:hey|hay|hi)\s+" + _HERMES_EN + _E)),
+    ),
+}
 
 
-def match_phrase(text: str) -> str | None:
+def match_phrase(text: str, lang: str = "ru") -> str | None:
     """Имя фразы, найденной в распознанном тексте, иначе None."""
     text = " ".join(str(text).lower().replace("ё", "е").split())
-    for name, pattern in PHRASES:
+    for name, pattern in PHRASES.get(lang, PHRASES["en"]):
         if pattern.search(text):
             return name
     return None
@@ -60,8 +68,9 @@ def pick_input_device(devices, hostapis, name: str) -> int | None:
 
 class PhraseListener:
     def __init__(self, recognizer, clock: Callable[[], float] = time.monotonic,
-                 enabled: frozenset[str] = frozenset({WAKE, STOP}), make_recognizer=None):
+                 enabled: frozenset[str] = frozenset({WAKE, STOP}), make_recognizer=None, lang: str = "ru"):
         self._rec = recognizer
+        self._lang = lang
         self._rate = RATE
         self._make_recognizer = make_recognizer          # rate -> recognizer; Vosk сам пересчитывает частоту
         self._clock = clock
@@ -88,7 +97,7 @@ class PhraseListener:
             heard = json.loads(self._rec.Result()).get("text", "")
         else:                                             # промежуточный результат: «эй гермес» видно через ~0,4 с
             heard = json.loads(self._rec.PartialResult()).get("partial", "")
-        name = match_phrase(heard)
+        name = match_phrase(heard, self._lang)
         if name is None or name not in self._enabled:
             return None
         reset = getattr(self._rec, "Reset", None)       # иначе частичный результат держит фразу до паузы в речи

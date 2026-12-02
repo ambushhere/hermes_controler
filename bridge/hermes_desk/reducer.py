@@ -9,12 +9,12 @@ import json
 from dataclasses import replace
 
 from .humanize import action, detail
+from .i18n import tr
 from .snapshot import Ctx, FeedItem, Snapshot
 
 STOPPED_HOLD_S = 5.0
 SPEAK_TAIL_S = 1.0
 FEED_KEEP = 5
-NO_GATEWAY = "нет связи с Hermes"
 
 
 def _int(value) -> int | None:
@@ -47,7 +47,8 @@ def _tool_text(payload: dict) -> str:
 
 
 class Reducer:
-    def __init__(self) -> None:
+    def __init__(self, lang: str = "ru") -> None:
+        self.lang = lang                              # язык строк, которые пишет сам мост (i18n.py)
         self._gateway_ok = True
         self.reset()
 
@@ -104,7 +105,7 @@ class Reducer:
         if self._state != "working":
             self._on_message_start({}, now)
         self._step += 1
-        self._feed.append(FeedItem("run", action(p.get("name"), p.get("args")), detail(p) or _tool_text(p)))
+        self._feed.append(FeedItem("run", action(p.get("name"), p.get("args"), self.lang), detail(p) or _tool_text(p)))
         self._tool_ids.append(str(p.get("tool_id") or ""))
         if len(self._feed) > FEED_KEEP:
             self._feed, self._tool_ids = self._feed[-FEED_KEEP:], self._tool_ids[-FEED_KEEP:]
@@ -123,7 +124,7 @@ class Reducer:
                 self._on_message_start({}, now)
         elif self._state == "working":
             self._feed = [replace(f, s="ok") if f.s == "run" else f for f in self._feed]
-            self._ended_at, self._state, self._last = now, "idle", "ход завершён"
+            self._ended_at, self._state, self._last = now, "idle", tr(self.lang, "turn_done")
 
     def _on_session_usage(self, p: dict, now: float) -> None:
         self._set_usage(p.get("usage"))
@@ -137,11 +138,11 @@ class Reducer:
         if status == "interrupted":
             self._state, self._stopped_at = "stopped", now
             tool = self._feed[-1].tool if self._feed else ""
-            self._last = f"на шаге {self._step} — {tool}" if tool else "прервано"
+            self._last = tr(self.lang, "stopped_at", step=self._step, tool=tool) if tool else tr(self.lang, "interrupted")
             return
         self._state = "idle"
         if status == "error":
-            self._last = "ошибка: " + str(p.get("error") or p.get("failure_reason") or "")
+            self._last = tr(self.lang, "error_prefix") + str(p.get("error") or p.get("failure_reason") or "")
         else:
             self._text = text
             self._last = text
@@ -198,6 +199,6 @@ class Reducer:
             elapsed = int((self._ended_at if self._ended_at is not None else now) - self._started_at)
         last = self._last
         if not self._gateway_ok:
-            state, last = "error", NO_GATEWAY
+            state, last = "error", tr(self.lang, "no_gateway")
         return Snapshot(state, self._ctx, self._task, list(self._feed), self._step, max(0, elapsed),
                         self._text, last)

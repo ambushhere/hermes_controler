@@ -1,9 +1,9 @@
-"""Мост Hermes Desk: шлюз Hermes -> состояние экрана -> девайс.
+"""Hermes Desk bridge: Hermes gateway -> screen state -> device.
 
-    python -m hermes_desk.app                 обычная работа (девайс по USB)
-    python -m hermes_desk.app --simulate      окно-эмулятор экрана вместо девайса
-    python -m hermes_desk.app --simulate --replay trace.jsonl   проиграть записанную трассу без Hermes
-    python -m hermes_desk.app --print         печатать снимки в консоль (проверка связи с Hermes)
+    python -m hermes_desk.app                 normal run (device over USB)
+    python -m hermes_desk.app --simulate      screen simulator window instead of the device
+    python -m hermes_desk.app --simulate --replay trace.jsonl   replay a recorded trace without Hermes
+    python -m hermes_desk.app --print         print snapshots to the console (checks the link to Hermes)
 """
 from __future__ import annotations
 
@@ -17,6 +17,8 @@ import time
 from typing import Callable
 
 from .asks import AskBook
+from . import i18n
+from .i18n import tr
 from .gateway import BUSY, BUSY_STATUSES, FAILED, RECORDING, VOICE_OFF
 from .reducer import Reducer
 from .snapshot import THEMES, SessionRow, Snapshot
@@ -25,29 +27,29 @@ from .stopword import STOP, WAKE
 log = logging.getLogger("hermes_desk")
 
 HINT_S = 4.0
-WAKE_HINT = "голос выкл: /voice on"       # Hermes отказывает в записи (код 4015), пока голосовой режим не включён
-BUSY_HINT = "микрофон занят: выключи ухо"  # запись держит wake word Hermes Desktop (reason wake_owned)
-FAIL_HINT = "Hermes не начал запись"
-RESPOND_HINT = "ответ не принят"             # шлюз отказал в approval.respond / clarify.respond
+# Подсказки (строки i18n): voice off - Hermes отказывает в записи (код 4015), пока голосовой режим не включён;
+# mic busy - запись держит wake word Hermes Desktop (reason wake_owned); respond failed - шлюз отказал в
+# approval.respond / clarify.respond.
+HINTS = {VOICE_OFF: "hint_voice_off", BUSY: "hint_mic_busy"}
 ASK_EVENTS = ("approval.request", "clarify.request", "approval.settled", "clarify.settled", "message.complete")
 TRANSCRIPT_WAIT_S = 180.0                  # дольше любой записи (voice.max_recording_seconds = 120) плюс распознавание
-UNTITLED = "Новая сессия"
-ROW_ACT = {"idle": "ждёт", "listening": "слушает", "speaking": "говорит", "stopped": "прервано", "error": "ошибка"}
+ROW_ACT = ("idle", "listening", "speaking", "stopped", "error")     # состояние строки -> строка i18n row_*
 
 
-def session_title(row: dict, fallback: str = "") -> str:
+def session_title(row: dict, fallback: str = "", lang: str = "ru") -> str:
     for key in ("title", "preview"):
         if isinstance(row.get(key), str) and row[key].strip():
             return row[key]
-    return fallback or UNTITLED
+    return fallback or tr(lang, "untitled")
 
 
 class Bridge:
     """Связывает события шлюза, девайса и стоп-фразы с состоянием экрана."""
 
-    def __init__(self, gateway, clock: Callable[[], float] = time.monotonic):
+    def __init__(self, gateway, clock: Callable[[], float] = time.monotonic, lang: str = "ru"):
         self.gateway = gateway
-        self.reducer = Reducer()                       # сессия в фокусе: подробно на экране, в неё идёт голос
+        self.lang = lang                               # язык экрана (i18n.py); прошивка получает его в снимке
+        self.reducer = Reducer(lang)                       # сессия в фокусе: подробно на экране, в неё идёт голос
         self.others: dict[str, Reducer] = {}           # остальные видимые сессии: строка в списке
         self._listing: list[dict] = []
         self.chime = None                              # звук «ответ готов» (chime.Chime), включает main
@@ -59,7 +61,12 @@ class Bridge:
         self._hint: tuple[str, float] | None = None
         self._tasks: set[asyncio.Task] = set()
         self._transcript_until: float | None = None   # мост сам начал запись и ждёт её текст
-        self.asks = AskBook()                          # открытые запросы агента во всех видимых сессиях
+        self.asks = AskBook(lang=lang)                 # открытые запросы агента во всех видимых сессиях
+
+    def set_lang(self, lang: str) -> None:
+        self.lang = self.asks.lang = lang
+        for reducer in (self.reducer, *self.others.values()):
+            reducer.lang = lang
 
     # --- шлюз ------------------------------------------------------------------
     def on_gateway_event(self, kind: str, payload: dict) -> None:
@@ -105,7 +112,7 @@ class Bridge:
         """Фокус перешёл на другую сессию: её reducer (если за ней уже следили) становится главным."""
         if self._session is not None and session_id != self._session:
             self.others[self._session] = self.reducer
-            self.reducer = self.others.pop(session_id, None) or Reducer()
+            self.reducer = self.others.pop(session_id, None) or Reducer(self.lang)
             self.reducer.set_gateway_ok(self._gateway_ok)
         self._session = session_id
 
@@ -121,7 +128,7 @@ class Bridge:
     def on_other_event(self, session_id: str, kind: str, payload: dict) -> None:
         reducer = self.others.get(session_id)
         if reducer is None:
-            reducer = self.others[session_id] = Reducer()
+            reducer = self.others[session_id] = Reducer(self.lang)
         reducer.apply(kind, payload, self._clock())
         if kind in ASK_EVENTS:
             self._on_ask_event(session_id, kind, payload)
@@ -169,7 +176,7 @@ class Bridge:
         status = await self.gateway.respond(ask.sid, ask.prompt_id, ask.generation, ask.kind, value)
         ask.busy = False
         if status == FAILED:
-            self._hint = (RESPOND_HINT, self._clock() + HINT_S)
+            self._hint = (tr(self.lang, "hint_respond_failed"), self._clock() + HINT_S)
         else:                                          # принято или запроса уже нет: карточка гаснет сразу
             self.asks.remove(ask)
 
@@ -194,8 +201,7 @@ class Bridge:
             self.reducer.apply("wake.detected", {}, self._clock())     # экран сразу показывает «слушаю»
             return
         self._transcript_until = None
-        hint = {VOICE_OFF: WAKE_HINT, BUSY: BUSY_HINT}.get(status, FAIL_HINT)
-        self._hint = (hint, self._clock() + HINT_S)
+        self._hint = (tr(self.lang, HINTS.get(status, "hint_no_record")), self._clock() + HINT_S)
 
     def _spawn(self, coro) -> None:
         task = asyncio.ensure_future(coro)
@@ -217,6 +223,7 @@ class Bridge:
                 self._hint = None
         snap.title, snap.sess = self._rows(snap, now, shown)
         snap.theme = self.theme
+        snap.lang = self.lang
         if ask is not None:
             snap.ask = ask.to_ask()
         return snap
@@ -236,8 +243,11 @@ class Bridge:
             else:
                 snap = Snapshot(state="working" if row.get("status") in BUSY_STATUSES else "idle")
             prompts = getattr(self.gateway, "prompts", None) or {}
-            name = session_title(row, prompts.get(sid) or snap.task)
-            act = (snap.feed[-1].tool if snap.feed else "работаю") if snap.state == "working" else ROW_ACT.get(snap.state, "")
+            name = session_title(row, prompts.get(sid) or snap.task, self.lang)
+            if snap.state == "working":
+                act = snap.feed[-1].tool if snap.feed else tr(self.lang, "row_working")
+            else:
+                act = tr(self.lang, "row_" + snap.state) if snap.state in ROW_ACT else ""
             item = SessionRow(name, snap.state, act, snap.step if snap.state == "working" else 0, sid == shown)
             if item.sel:
                 title = name
@@ -279,12 +289,17 @@ async def _run(args) -> None:
     from .gateway import Gateway
     from .link import DeviceLink
 
-    bridge = Bridge(None)
     from .install import load_settings, save_settings
     settings = load_settings()
     if args.theme:
         settings["theme"] = args.theme
+    if args.lang:
+        settings["lang"] = i18n.norm(args.lang)
+    if args.theme or args.lang:
         save_settings(settings)
+    lang = i18n.resolve(None, settings)
+    log.info("language: %s", lang)
+    bridge = Bridge(None, lang=lang)
     bridge.theme = settings.get("theme") if settings.get("theme") in THEMES else THEMES[0]
     bridge.on_theme = lambda theme: save_settings({**load_settings(), "theme": theme})
     if not args.simulate and args.chime:
@@ -320,14 +335,14 @@ async def _run(args) -> None:
         from .install import model_dir
         from .stopword import PhraseListener
 
-        if model_dir().exists():
+        if model_dir(lang).exists():
             try:
-                listener = PhraseListener.from_model(model_dir(), enabled=phrases)
+                listener = PhraseListener.from_model(model_dir(lang), enabled=phrases, lang=lang)
                 jobs.append(("phrases", lambda: listener.run(bridge.on_phrase, device_name=args.mic)))
             except Exception as exc:  # noqa: BLE001 - без vosk мост работает, просто без голосовых фраз
                 log.warning("voice phrases disabled: %s", exc)
         else:
-            log.warning("voice phrase model not installed (%s): run python -m hermes_desk.install", model_dir())
+            log.warning("voice phrase model not installed (%s): run python -m hermes_desk.install", model_dir(lang))
     await asyncio.gather(*(supervise(name, factory) for name, factory in jobs))
 
 
@@ -347,16 +362,18 @@ def _replay(path: str, speed: float) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--simulate", action="store_true", help="окно-эмулятор экрана вместо девайса")
-    parser.add_argument("--replay", metavar="TRACE", help="проиграть записанную трассу (вместе с --simulate)")
+    parser.add_argument("--simulate", action="store_true", help="screen simulator window instead of the device")
+    parser.add_argument("--replay", metavar="TRACE", help="replay a recorded trace (with --simulate)")
     parser.add_argument("--speed", type=float, default=1.0)
-    parser.add_argument("--print", action="store_true", help="печатать снимки в консоль")
-    parser.add_argument("--mic", default="Hermes Desk", help="имя микрофона для фраз «Эй, Гермес» и «Гермес, стоп»")
-    parser.add_argument("--no-stop-phrase", action="store_true", help="не слушать «Гермес, стоп»")
-    parser.add_argument("--no-wake-phrase", action="store_true", help="не слушать «Эй, Гермес»")
+    parser.add_argument("--print", action="store_true", help="print snapshots to the console")
+    parser.add_argument("--mic", default="Hermes Desk", help="microphone for the wake and stop phrases")
+    parser.add_argument("--no-stop-phrase", action="store_true", help='don\'t listen for "Hermes, stop"')
+    parser.add_argument("--no-wake-phrase", action="store_true", help='don\'t listen for "Hey Hermes"')
     parser.add_argument("--chime", type=int, default=1, metavar="N",
-                        help="звук «ответ готов» на динамике платы, как в Hermes Desktop: 1-14 (вариант из настроек Desktop), 0 - выкл")
-    parser.add_argument("--theme", choices=THEMES, help="тема экрана (запоминается); на плате - свайп влево/вправо")
+                        help="'answer ready' sound on the board speaker, as in Hermes Desktop: 1-14, 0 = off")
+    parser.add_argument("--theme", choices=THEMES, help="screen theme (remembered); on the board: swipe left/right")
+    parser.add_argument("--lang", choices=i18n.LANGS,
+                        help="screen and voice language (remembered); default: Windows display language")
     parser.add_argument("-v", "--verbose", action="store_true")
     args = parser.parse_args()
     _setup_logging(args.verbose)

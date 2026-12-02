@@ -23,10 +23,29 @@ HOLD_S = 0.8
 WARN_PCT = 80
 ASK_TEXT_PX, ASK_DETAIL_PX = 20, 16
 ASK_BTN_Y, ASK_BTN_H, ASK_BTN_GAP = 186, 46, 8
-ASK_HEAD = {"approval": "РАЗРЕШИТЬ?", "clarify": "ВОПРОС"}
+# Надписи экрана по языку снимка (как firmware/main/hd_strings.c).
+LABELS = {
+    "ru": {"approval": "РАЗРЕШИТЬ?", "clarify": "ВОПРОС",
+           "idle": "ГОТОВ", "listening": "СЛУШАЮ", "working": "РАБОТАЮ", "speaking": "ГОВОРЮ",
+           "stopped": "ОСТАНОВЛЕН", "error": "НЕТ СВЯЗИ",
+           "ctx": "контекст {pct}% · {used}/{max}", "no_ctx": "контекст —", "task": "Задание: ",
+           "step": "шаг {step} · {t}", "steps": "{step} шагов · {t}", "stop": "«Гермес, стоп»",
+           "brand": "ГЕРМЕС", "wake": "скажи «Эй, Гермес»", "last": "последнее: ",
+           "big_stopped": "ПРЕРВАНО", "no_hermes": "HERMES НЕ ОТВЕЧАЕТ"},
+    "en": {"approval": "ALLOW?", "clarify": "QUESTION",
+           "idle": "READY", "listening": "LISTENING", "working": "WORKING", "speaking": "SPEAKING",
+           "stopped": "STOPPED", "error": "NO LINK",
+           "ctx": "context {pct}% · {used}/{max}", "no_ctx": "context —", "task": "Task: ",
+           "step": "step {step} · {t}", "steps": "{step} steps · {t}", "stop": '"Hermes, stop"',
+           "brand": "HERMES", "wake": 'say "Hey Hermes"', "last": "last: ",
+           "big_stopped": "INTERRUPTED", "no_hermes": "HERMES NOT RESPONDING"},
+}
+ASK_HEAD = {k: LABELS["ru"][k] for k in ("approval", "clarify")}
+TITLES = {k: LABELS["ru"][k] for k in ("idle", "listening", "working", "speaking", "stopped", "error")}
 
-TITLES = {"idle": "ГОТОВ", "listening": "СЛУШАЮ", "working": "РАБОТАЮ", "speaking": "ГОВОРЮ",
-          "stopped": "ОСТАНОВЛЕН", "error": "НЕТ СВЯЗИ"}
+
+def _l(s: Snapshot) -> dict:
+    return LABELS.get(s.lang, LABELS["ru"])
 ICONS = {"idle": "dot", "listening": "ring", "working": "play", "speaking": "note", "stopped": "square",
          "error": "square"}
 
@@ -92,7 +111,7 @@ def _ask_layout(s: Snapshot) -> list[DrawOp]:
     """Карточка запроса поверх любой темы: заголовок и сессия, текст 20 px, деталь 16 px, кнопки снизу."""
     a = s.ask
     ops = [DrawOp("rect", 0, 0, W, H, BG, tag="ask_bg"),
-           _text(PAD, 8, ASK_HEAD.get(a.kind, "ВОПРОС"), AMBER, 13, True, "ask_head")]
+           _text(PAD, 8, _l(s).get(a.kind, _l(s)["clarify"]), AMBER, 13, True, "ask_head")]
     if s.title:
         ops.append(_text(W - PAD, 9, s.title[:20], DIM, 12, tag="ask_sess", right=True))
     y = 34
@@ -124,11 +143,12 @@ def layout(s: Snapshot) -> list[DrawOp]:
 
     # верхняя строка: состояние и контекст
     ops.append(DrawOp("icon", PAD, 10, 10, 10, title_color, ICONS[s.state], "state_icon"))
-    ops.append(_text(PAD + 15, 8, TITLES[s.state], title_color, 13, True, "title"))
+    L = _l(s)
+    ops.append(_text(PAD + 15, 8, L[s.state], title_color, 13, True, "title"))
     if s.ctx is None:
-        ctx_text = "контекст —"
+        ctx_text = L["no_ctx"]
     else:
-        ctx_text = f"контекст {s.ctx.pct}% · {_k(s.ctx.used)}/{_k(s.ctx.max)}"
+        ctx_text = L["ctx"].format(pct=s.ctx.pct, used=_k(s.ctx.used), max=_k(s.ctx.max))
     ops.append(_text(W - PAD, 9, ctx_text, main if warn else DIM, 12, tag="ctx", right=True))
     track_w = W - 2 * PAD
     ops.append(DrawOp("rect", PAD, 30, track_w, 6, TRACK, tag="bar_track"))
@@ -136,7 +156,7 @@ def layout(s: Snapshot) -> list[DrawOp]:
     ops.append(DrawOp("rect", PAD, 30, fill, 6, main, tag="bar_fill"))
 
     if s.state in ("working", "speaking") and s.task:
-        ops.append(_text(PAD, 45, "Задание: " + s.task, "#ffe9c2" if warn else LIGHT, 12, tag="task"))
+        ops.append(_text(PAD, 45, L["task"] + s.task, "#ffe9c2" if warn else LIGHT, 12, tag="task"))
 
     if s.state == "working":
         for i, item in enumerate(s.feed[-5:]):
@@ -146,28 +166,28 @@ def layout(s: Snapshot) -> list[DrawOp]:
             ops.append(DrawOp("icon", PAD, y + 3, 9, 9, color, {"run": "play", "err": "cross"}.get(item.s, "check"),
                               "feed_icon"))
             ops.append(_text(PAD + 14, y, f"{item.tool:<10} {item.text}".rstrip(), color, 12, running, "feed"))
-        ops.append(_text(PAD, 222, f"шаг {s.step} · {_mmss(s.elapsed)}", dim, 11, tag="foot"))
-        ops.append(_text(W - PAD, 222, "«Гермес, стоп»", dim, 11, tag="foot_r", right=True))
+        ops.append(_text(PAD, 222, L["step"].format(step=s.step, t=_mmss(s.elapsed)), dim, 11, tag="foot"))
+        ops.append(_text(W - PAD, 222, L["stop"], dim, 11, tag="foot_r", right=True))
     elif s.state == "speaking":
         for i, line in enumerate(textwrap.wrap(s.text, 40)[:8]):
             ops.append(_text(PAD, 66 + i * 18, line, LIGHT, 12, tag="answer"))
-        ops.append(_text(PAD, 222, f"{s.step} шагов · {_mmss(s.elapsed)}", dim, 11, tag="foot"))
-        ops.append(_text(W - PAD, 222, "«Гермес, стоп»", dim, 11, tag="foot_r", right=True))
+        ops.append(_text(PAD, 222, L["steps"].format(step=s.step, t=_mmss(s.elapsed)), dim, 11, tag="foot"))
+        ops.append(_text(W - PAD, 222, L["stop"], dim, 11, tag="foot_r", right=True))
     elif s.state == "listening":
         for i, height in enumerate((14, 34, 48, 26, 40, 18, 30, 10)):
             ops.append(DrawOp("rect", 114 + i * 12, 92 - height / 2, 7, height, main, tag="wave"))
         for i, line in enumerate(textwrap.wrap(s.text, 40)[:5]):
             ops.append(_text(0, 128 + i * 18, line, LIGHT, 12, tag="heard", center=True))
     elif s.state == "idle":
-        ops.append(_text(0, 78, "ГЕРМЕС", main, 24, tag="big", center=True))
-        ops.append(_text(0, 116, "скажи «Эй, Гермес»", dim, 12, tag="sub", center=True))
+        ops.append(_text(0, 78, L["brand"], main, 24, tag="big", center=True))
+        ops.append(_text(0, 116, L["wake"], dim, 12, tag="sub", center=True))
         if s.last:
-            ops.append(_text(PAD, 222, "последнее: " + s.last, dim, 11, tag="foot"))
+            ops.append(_text(PAD, 222, L["last"] + s.last, dim, 11, tag="foot"))
     elif s.state == "stopped":
-        ops.append(_text(0, 80, "ПРЕРВАНО", RED, 20, tag="big", center=True))
+        ops.append(_text(0, 80, L["big_stopped"], RED, 20, tag="big", center=True))
         ops.append(_text(0, 114, s.last, dim, 12, tag="sub", center=True))
     else:   # error
-        ops.append(_text(0, 80, "HERMES НЕ ОТВЕЧАЕТ", RED, 18, tag="big", center=True))
+        ops.append(_text(0, 80, L["no_hermes"], RED, 18, tag="big", center=True))
         ops.append(_text(0, 114, s.last, dim, 12, tag="sub", center=True))
     return ops
 

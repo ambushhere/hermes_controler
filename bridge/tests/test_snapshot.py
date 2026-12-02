@@ -92,3 +92,25 @@ def test_ask_limits_and_worst_case_line():
 def test_ask_unknown_kind_falls_back_to_approval():
     d = json.loads(Snapshot("idle", ask=Ask("x", "poll", "?")).to_line())
     assert d["ask"] == {"id": "x", "kind": "approval", "text": "?", "detail": "", "choices": []}
+
+
+EN_SAMPLES = sorted(glob.glob(str(Path(__file__).parents[2] / "protocol" / "samples" / "en" / "*.json")))
+
+
+def test_english_samples_mirror_russian_ones():
+    assert [Path(p).name for p in EN_SAMPLES] == [Path(p).name for p in SAMPLES]
+
+
+@pytest.mark.parametrize("path", EN_SAMPLES, ids=lambda p: "en-" + Path(p).stem)
+def test_english_samples_roundtrip_and_have_no_cyrillic(path):
+    original = json.load(open(path, encoding="utf-8"))
+    assert original["lang"] == "en"
+    assert json.loads(from_dict(original).to_line()) == original
+    assert not any("\u0400" <= ch <= "\u04ff" for ch in json.dumps(original, ensure_ascii=False))
+
+
+def test_lang_field_defaults_and_unknown():
+    assert Snapshot().to_dict()["lang"] == "ru"                    # так говорили мосты до 0.6.0
+    assert Snapshot(lang="en").to_dict()["lang"] == "en"
+    assert Snapshot(lang="de").to_dict()["lang"] == "ru"
+    assert from_dict({"state": "idle"}).lang == "ru"

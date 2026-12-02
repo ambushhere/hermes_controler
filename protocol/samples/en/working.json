@@ -1,0 +1,48 @@
+{
+ "v": 1,
+ "state": "working",
+ "ctx": {
+  "used": 114000,
+  "max": 200000,
+  "pct": 57
+ },
+ "task": "find why the deploy fails",
+ "feed": [
+  {
+   "s": "ok",
+   "tool": "Command",
+   "text": "git log -5"
+  },
+  {
+   "s": "ok",
+   "tool": "Reading file",
+   "text": "deploy.yml"
+  },
+  {
+   "s": "ok",
+   "tool": "Searching files",
+   "text": "\"healthcheck\""
+  },
+  {
+   "s": "run",
+   "tool": "Command",
+   "text": "docker compose logs api"
+  }
+ ],
+ "step": 4,
+ "elapsed": 72,
+ "text": "",
+ "last": "",
+ "title": "Why the deploy fails",
+ "sess": [
+  {
+   "t": "Why the deploy fails",
+   "s": "working",
+   "a": "Command",
+   "n": 4,
+   "sel": true
+  }
+ ],
+ "theme": "orb",
+ "lang": "en"
+}

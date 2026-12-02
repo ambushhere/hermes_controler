@@ -1,0 +1,27 @@
+{
+ "v": 1,
+ "state": "listening",
+ "ctx": {
+  "used": 84000,
+  "max": 200000,
+  "pct": 42
+ },
+ "task": "",
+ "feed": [],
+ "step": 0,
+ "elapsed": 0,
+ "text": "find why the deploy fails and fix it",
+ "last": "",
+ "title": "",
+ "sess": [
+  {
+   "t": "New session",
+   "s": "listening",
+   "a": "",
+   "n": 0,
+   "sel": true
+  }
+ ],
+ "theme": "orb",
+ "lang": "en"
+}

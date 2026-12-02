@@ -13,6 +13,8 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/stream_buffer.h"
 #include "freertos/task.h"
+#include "nvs.h"
+#include "nvs_flash.h"
 #include "tinyusb.h"
 #include "tusb_cdc_acm.h"
 
@@ -23,7 +25,7 @@
 #include "ui.h"
 #include "usb_composite.h"
 
-#define FW_VERSION "0.5.0"
+#define FW_VERSION "0.6.0"
 #define LINK_TIMEOUT_MS 5000
 #define BACKLIGHT_PCT 60
 
@@ -39,6 +41,29 @@ static void cdc_send(const char *line) {
     size_t n = strlen(line);
     tinyusb_cdcacm_write_queue(TINYUSB_CDC_ACM_0, (const uint8_t *) line, n);
     tinyusb_cdcacm_write_flush(TINYUSB_CDC_ACM_0, 0);
+}
+
+/* Язык надписей во флеше: экран «нет связи» после включения рисуется на последнем языке моста. */
+static hd_lang_t lang_load(void) {
+    esp_err_t err = nvs_flash_init();
+    if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
+        nvs_flash_erase();
+        err = nvs_flash_init();
+    }
+    uint8_t v = LANG_EN;                              /* ничего не сохранено: английский */
+    nvs_handle_t h;
+    if (err == ESP_OK && nvs_open("hdesk", NVS_READONLY, &h) == ESP_OK) {
+        nvs_get_u8(h, "lang", &v);
+        nvs_close(h);
+    }
+    return v < HD_LANG_N ? (hd_lang_t) v : LANG_EN;
+}
+
+static void lang_save(hd_lang_t lang) {
+    nvs_handle_t h;
+    if (nvs_open("hdesk", NVS_READWRITE, &h) != ESP_OK) return;
+    if (nvs_set_u8(h, "lang", (uint8_t) lang) == ESP_OK) nvs_commit(h);
+    nvs_close(h);
 }
 
 static void send_hello(void) { cdc_send("{\"v\":1,\"ev\":\"hello\",\"fw\":\"" FW_VERSION "\"}\n"); }
@@ -102,6 +127,8 @@ static void choose(hd_ask_tap_t *taps, const hd_ask_t *ask, uint32_t now) {
 
 void app_main(void) {
     rx_stream = xStreamBufferCreate(8192, 1);      /* снимок до 3 КБ, запас на два подряд */
+    hd_lang_t saved_lang = lang_load();
+    hd_lang_set(saved_lang);
     lv_display_t *disp = bsp_display_start();
     bsp_display_brightness_set(BACKLIGHT_PCT);
     bsp_display_lock(0);
@@ -134,6 +161,11 @@ void app_main(void) {
                     last_ok = now_ms();
                 }
             }
+        }
+        if (updated && snap.lang != saved_lang) {          /* пишем только при смене языка: флеш не изнашивается */
+            saved_lang = snap.lang;
+            lang_save(saved_lang);
+            ESP_LOGI(TAG, "language -> %s", saved_lang == LANG_EN ? "en" : "ru");
         }
         if (updated) {
             bsp_display_lock(0);

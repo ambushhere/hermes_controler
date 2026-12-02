@@ -56,6 +56,7 @@ static lv_obj_t *text(lv_obj_t *parent, int x, int y, int w, const lv_font_t *fo
     lv_obj_set_style_text_font(l, font, 0);
     lv_obj_set_style_text_color(l, lv_color_hex(color), 0);
     lv_obj_set_style_text_align(l, align, 0);
+    lv_obj_set_height(l, lv_font_get_line_height(font));   /* одна строка; текст и пояснение - высоту задаёт show */
     lv_label_set_text(l, "");
     return l;
 }
@@ -115,7 +116,7 @@ static int line_h(const lv_font_t *font) { return lv_font_get_line_height(font);
 
 void ui_ask_show(const hd_snapshot_t *s) {
     const hd_ask_t *a = &s->ask;
-    set(k.head, a->kind == ASK_CLARIFY ? "ВОПРОС" : "РАЗРЕШИТЬ?");
+    set(k.head, a->kind == ASK_CLARIFY ? hd_str()->ask_clarify : hd_str()->ask_approval);
     set(k.sess, s->title);
 
     bool changed = set(k.text, a->text) | set(k.detail, a->detail);

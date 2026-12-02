@@ -1,0 +1,38 @@
+{
+ "v": 1,
+ "state": "working",
+ "ctx": {
+  "used": 176000,
+  "max": 200000,
+  "pct": 88
+ },
+ "task": "update the docs",
+ "feed": [
+  {
+   "s": "ok",
+   "tool": "Reading file",
+   "text": "README.md"
+  },
+  {
+   "s": "run",
+   "tool": "Writing file",
+   "text": "docs/setup.md"
+  }
+ ],
+ "step": 12,
+ "elapsed": 303,
+ "text": "",
+ "last": "",
+ "title": "Documentation",
+ "sess": [
+  {
+   "t": "Documentation",
+   "s": "working",
+   "a": "Writing file",
+   "n": 12,
+   "sel": true
+  }
+ ],
+ "theme": "orb",
+ "lang": "en"
+}

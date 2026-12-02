@@ -24,6 +24,7 @@ void ui_init(lv_obj_t *screen) {
 }
 
 void ui_show(const hd_snapshot_t *s) {
+    hd_lang_set(s->lang);                 /* надписи ниже рисуются уже на языке снимка */
     bool ask = s->ask.has && s->state != ST_ERROR;
     if (s->theme != current || ask != asking) {
         current = s->theme;

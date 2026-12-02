@@ -1,0 +1,27 @@
+{
+ "v": 1,
+ "state": "speaking",
+ "ctx": {
+  "used": 122000,
+  "max": 200000,
+  "pct": 61
+ },
+ "task": "find why the deploy fails",
+ "feed": [],
+ "step": 7,
+ "elapsed": 160,
+ "text": "The deploy failed on the healthcheck: the port in compose did not match the service port. Changed it to 8080 and restarted — the container is healthy.",
+ "last": "",
+ "title": "Why the deploy fails",
+ "sess": [
+  {
+   "t": "Why the deploy fails",
+   "s": "speaking",
+   "a": "",
+   "n": 7,
+   "sel": true
+  }
+ ],
+ "theme": "orb",
+ "lang": "en"
+}

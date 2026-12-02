@@ -1,7 +1,10 @@
 import json
 from pathlib import Path
 
-from hermes_desk.asks import DEFAULT_TIMEOUT_S, GRACE_S, NO_BUTTONS, AskBook, from_request
+from hermes_desk.asks import DEFAULT_TIMEOUT_S, GRACE_S, AskBook, from_request
+from hermes_desk.i18n import tr
+
+NO_BUTTONS = tr("ru", "answer_in_desktop")
 
 LIVE = json.loads((Path(__file__).parents[2] / "protocol" / "samples" / "gateway" / "approval.json")
                   .read_text(encoding="utf-8"))

@@ -230,3 +230,30 @@ def test_settings_roundtrip_and_broken_file(tmp_path):
     assert install.load_settings(path) == {"theme": "list"}
     path.write_text("{oops", encoding="utf-8")
     assert install.load_settings(path) == {}
+
+
+def test_model_per_language():
+    assert install.model_dir("ru").name == "vosk-model-small-ru-0.22"
+    assert install.model_dir("en").name == "vosk-model-small-en-us-0.15"
+    assert install.model_dir("xx") == install.model_dir("en")
+
+
+def test_english_install_keeps_tts_voice(tmp_path):
+    home = tmp_path / "hermes"
+    home.mkdir()
+    (home / "config.yaml").write_text("a: 1\n")
+    calls = []
+    install.configure_hermes(home, run=lambda args: calls.append(args) or 0, lang="en")
+    assert calls == [["config", "set", "wake_word.enabled", "false"]]
+
+
+def test_hermes_home_prefers_env_then_localappdata(tmp_path, monkeypatch):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "custom"))
+    assert install.hermes_home() == tmp_path / "custom"
+    monkeypatch.delenv("HERMES_HOME")
+    (tmp_path / "hermes").mkdir()
+    (tmp_path / "hermes" / "config.yaml").write_text("")
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    assert install.hermes_home() == tmp_path / "hermes"
+    (tmp_path / "hermes" / "config.yaml").unlink()
+    assert install.hermes_home() == install.Path.home() / ".hermes"

@@ -20,6 +20,7 @@ SESS_MAX = 4
 SESS_TITLE_MAX = 20
 SESS_ACT_MAX = 16
 THEMES = ("orb", "list")       # «Орб» и «Диспетчер»; прошивка 0.4.0+, старые поле пропускают
+LANGS = ("en", "ru")           # язык надписей прошивки 0.6.0+; без поля - ru (так говорили мосты до 0.6.0)
 TEXT_MAX = 240
 LAST_MAX = 30
 FEED_MAX = 5
@@ -115,6 +116,7 @@ class Snapshot:
     sess: list[SessionRow] = field(default_factory=list)
     theme: str = "orb"
     ask: Ask | None = None
+    lang: str = "ru"
 
     def to_dict(self) -> dict:
         if self.state not in STATES:
@@ -140,6 +142,7 @@ class Snapshot:
                       "a": clean(row.act, SESS_ACT_MAX), "n": max(0, int(row.step)), "sel": bool(row.sel)}
                      for row in self.sess[:SESS_MAX]],
             "theme": self.theme if self.theme in THEMES else THEMES[0],
+            "lang": self.lang if self.lang in LANGS else "ru",
         }
         if self.ask is not None:            # нет запроса - нет поля: снимки без карточки не меняются
             data["ask"] = self.ask.to_dict()
@@ -166,6 +169,7 @@ def from_dict(data: dict) -> Snapshot:
         sess=[SessionRow(r.get("t", ""), r.get("s", "idle"), r.get("a", ""), r.get("n", 0), bool(r.get("sel")))
               for r in data.get("sess", []) if isinstance(r, dict)],
         theme=data.get("theme", "orb"),
+        lang=data.get("lang", "ru"),
         ask=Ask(ask.get("id", ""), ask.get("kind", "approval"), ask.get("text", ""), ask.get("detail", ""),
                 [AskChoice(c.get("k", ""), c.get("t", "")) for c in ask.get("choices", []) if isinstance(c, dict)])
         if isinstance(ask, dict) else None,

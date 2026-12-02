@@ -14,12 +14,12 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
+from .i18n import tr
 from .snapshot import ASK_CHOICES_MAX, ASK_ID_MAX, Ask, AskChoice
 
-APPROVAL_LABELS = {"once": "Разрешить", "deny": "Нет"}      # порядок кнопок слева направо
+APPROVAL_KEYS = (("once", "allow"), ("deny", "deny"))       # кнопки слева направо: (ответ Hermes, строка i18n)
 GRACE_S = 2.0
 DEFAULT_TIMEOUT_S = 600.0                                     # если шлюз не сказал timeout_s
-NO_BUTTONS = "ответь в Hermes Desktop"
 
 
 @dataclass
@@ -55,7 +55,7 @@ def _str(value) -> str:
     return value if isinstance(value, str) else ""
 
 
-def from_request(sid: str, kind: str, payload: dict, now: float) -> OpenAsk | None:
+def from_request(sid: str, kind: str, payload: dict, now: float, lang: str = "ru") -> OpenAsk | None:
     """Запрос шлюза -> карточка. None, если запрос неполный или не нашего вида."""
     if not isinstance(payload, dict) or not sid:
         return None
@@ -65,20 +65,20 @@ def from_request(sid: str, kind: str, payload: dict, now: float) -> OpenAsk | No
         return None
     offered = [c for c in payload.get("choices") or [] if isinstance(c, str)]
     if kind == "approval":
-        text = _str(payload.get("command")) or _str(payload.get("description")) or "Разрешить действие?"
+        text = _str(payload.get("command")) or _str(payload.get("description")) or tr(lang, "allow_action")
         detail = _str(payload.get("description")) if payload.get("command") else ""
-        choices = [(key, label, key) for key, label in APPROVAL_LABELS.items() if key in offered]
+        choices = [(key, tr(lang, label), key) for key, label in APPROVAL_KEYS if key in offered]
         if "deny" not in offered:          # без «Нет» карточка не имеет смысла: отвечать в Desktop
             choices = []
     else:
-        text = _str(payload.get("question")) or "Агент ждёт ответа"
+        text = _str(payload.get("question")) or tr(lang, "agent_waits")
         detail = ""
         if offered and len(offered) <= ASK_CHOICES_MAX and not payload.get("multi_select"):
             choices = [(str(i + 1), label, label) for i, label in enumerate(offered)]
         else:
             choices = []
     if not choices:
-        detail = (detail + " · " if detail else "") + NO_BUTTONS
+        detail = (detail + " · " if detail else "") + tr(lang, "answer_in_desktop")
     timeout = payload.get("timeout_s")
     timeout = float(timeout) if isinstance(timeout, (int, float)) and not isinstance(timeout, bool) and timeout > 0 \
         else DEFAULT_TIMEOUT_S
@@ -88,10 +88,11 @@ def from_request(sid: str, kind: str, payload: dict, now: float) -> OpenAsk | No
 @dataclass
 class AskBook:
     _open: list[OpenAsk] = field(default_factory=list)       # в порядке прихода
+    lang: str = "ru"
 
     def add(self, sid: str, kind: str, payload: dict, now: float) -> OpenAsk | None:
         """Запомнить запрос. Возвращает карточку, если запрос новый (повтор при переподключении - None)."""
-        ask = from_request(sid, kind, payload, now)
+        ask = from_request(sid, kind, payload, now, self.lang)
         if ask is None or self.find(sid, ask.prompt_id) is not None:
             return None
         self._open.append(ask)

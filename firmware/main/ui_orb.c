@@ -81,6 +81,8 @@ static lv_obj_t *text(lv_obj_t *parent, int x, int y, int w, const lv_font_t *fo
     lv_obj_set_style_text_font(l, font, 0);
     lv_obj_set_style_text_color(l, lv_color_hex(color), 0);
     lv_obj_set_style_text_align(l, align, 0);
+    /* однострочные метки: без высоты LONG_DOT/CLIP переносят длинный текст на следующую строку поверх соседей */
+    if (mode != LV_LABEL_LONG_WRAP) lv_obj_set_height(l, lv_font_get_line_height(font));
     lv_label_set_text(l, "");
     return l;
 }
@@ -151,8 +153,7 @@ void ui_orb_init(lv_obj_t *parent) {
 
     o.num = text(r, CX - 60, CY - 30, 120, &hd_mono40b, C_GREEN, LV_TEXT_ALIGN_CENTER, LV_LABEL_LONG_CLIP);
     o.num_sub = text(r, CX - 40, CY + 14, 80, &hd_mono12, C_DIM, LV_TEXT_ALIGN_CENTER, LV_LABEL_LONG_CLIP);
-    lv_label_set_text(o.num_sub, "шаг");
-    o.main = text(r, 8, 146, W - 16, &hd_mono20b, C_LIGHT, LV_TEXT_ALIGN_CENTER, LV_LABEL_LONG_DOT);
+        o.main = text(r, 8, 146, W - 16, &hd_mono20b, C_LIGHT, LV_TEXT_ALIGN_CENTER, LV_LABEL_LONG_DOT);
     o.sub = text(r, 8, 174, W - 16, &hd_mono16, C_DIM, LV_TEXT_ALIGN_CENTER, LV_LABEL_LONG_DOT);
     lv_obj_set_height(o.main, 24);
     o.bar_track = box(r, 12, 204, W - 24, 4, C_TRACK);
@@ -224,8 +225,8 @@ static bool strip(const hd_snapshot_t *s) {
         const hd_sess_t *r = &s->sess[i];
         if (r->sel || r->s != ST_WORKING) continue;
         char buf[160];
-        if (r->n) snprintf(buf, sizeof buf, "%s · %s · %u", r->t, r->a[0] ? r->a : "работает", r->n);
-        else snprintf(buf, sizeof buf, "%s · %s", r->t, r->a[0] ? r->a : "работает");
+        if (r->n) snprintf(buf, sizeof buf, "%s · %s · %u", r->t, r->a[0] ? r->a : hd_str()->strip_working, r->n);
+        else snprintf(buf, sizeof buf, "%s · %s", r->t, r->a[0] ? r->a : hd_str()->strip_working);
         lv_label_set_text(o.strip_text, buf);
         show(o.strip, true);
         show(o.strip_dot, true);
@@ -238,6 +239,7 @@ static bool strip(const hd_snapshot_t *s) {
 void ui_orb_show(const hd_snapshot_t *s) {
     bool warn = s->has_ctx && s->ctx_pct >= WARN_PCT;
     uint32_t main_c = warn ? C_AMBER : C_GREEN;
+    const hd_strings_t *L = hd_str();
     char buf[160];
     hide_all();
     o.link = true;
@@ -252,12 +254,12 @@ void ui_orb_show(const hd_snapshot_t *s) {
             show(o.halo[i], true);
         }
         core(main_c, true);
-        say(o.main, "скажи «Эй, Гермес»", C_LIGHT);
+        say(o.main, L->wake_orb, C_LIGHT);
         lv_obj_set_style_text_font(o.main, &hd_mono16, 0);
-        say(o.sub, "или коснись экрана", C_DIM);
+        say(o.sub, L->wake_orb_sub, C_DIM);
         lv_obj_set_style_text_font(o.sub, &hd_mono12, 0);
         if (!busy_other && s->last[0]) {
-            snprintf(buf, sizeof buf, "последнее: %s", s->last);
+            snprintf(buf, sizeof buf, L->last, s->last);
             say(o.foot_l, buf, C_DIM);
             lv_obj_set_width(o.foot_l, W - 24);
             lv_obj_set_style_text_align(o.foot_l, LV_TEXT_ALIGN_CENTER, 0);
@@ -270,9 +272,9 @@ void ui_orb_show(const hd_snapshot_t *s) {
         }
         core(main_c, false);
         for (int i = 0; i < MBARS; i++) show(o.mbar[i], true);
-        say(o.main, "СЛУШАЮ", main_c);
+        say(o.main, L->listening, main_c);
         lv_obj_set_style_text_font(o.main, &hd_mono20b, 0);
-        say(o.sub, s->text[0] ? s->text : "говори…", s->text[0] ? C_LIGHT : C_DIM);
+        say(o.sub, s->text[0] ? s->text : L->listen_orb, s->text[0] ? C_LIGHT : C_DIM);
         sub_lines(busy_other ? 1 : 2);
         lv_obj_set_style_text_font(o.sub, &hd_mono16, 0);
         break;
@@ -283,9 +285,10 @@ void ui_orb_show(const hd_snapshot_t *s) {
         show(o.glow, true);
         snprintf(buf, sizeof buf, "%u", s->step);
         say(o.num, buf, main_c);
+        lv_label_set_text(o.num_sub, hd_str()->step);
         show(o.num_sub, true);
         const hd_feed_t *f = s->feed_n ? &s->feed[s->feed_n - 1] : NULL;
-        say(o.main, f ? f->tool : "думаю…", f && f->s == 'e' ? C_RED : C_LIGHT);
+        say(o.main, f ? f->tool : L->thinking, f && f->s == 'e' ? C_RED : C_LIGHT);
         lv_obj_set_style_text_font(o.main, &hd_mono20b, 0);
         say(o.sub, f ? f->text : "", C_DIM);
         lv_obj_set_style_text_font(o.sub, &hd_mono16, 0);
@@ -307,13 +310,13 @@ void ui_orb_show(const hd_snapshot_t *s) {
             fill(o.sbar[i], main_c);
             show(o.sbar[i], true);
         }
-        say(o.main, "ГОВОРЮ", main_c);
+        say(o.main, L->speaking, main_c);
         lv_obj_set_style_text_font(o.main, &hd_mono20b, 0);
         say(o.sub, s->text, C_LIGHT);
         sub_lines(busy_other ? 1 : 2);
         lv_obj_set_style_text_font(o.sub, &hd_mono16, 0);
         if (!busy_other) {
-            say(o.foot_l, "«Гермес, стоп» — прервать", C_DIM);
+            say(o.foot_l, L->stop_hint_orb, C_DIM);
             lv_obj_set_width(o.foot_l, W - 24);
             lv_obj_set_style_text_align(o.foot_l, LV_TEXT_ALIGN_CENTER, 0);
         }
@@ -322,7 +325,7 @@ void ui_orb_show(const hd_snapshot_t *s) {
     case ST_ERROR:
         core(C_RED, false);
         lv_obj_set_style_radius(o.core, 14, 0);
-        say(o.main, s->state == ST_STOPPED ? "ПРЕРВАНО" : "HERMES НЕ ОТВЕЧАЕТ", C_RED);
+        say(o.main, s->state == ST_STOPPED ? L->interrupted : L->no_hermes, C_RED);
         lv_obj_set_style_text_font(o.main, &hd_mono20b, 0);
         say(o.sub, s->last, C_DIM);
         lv_obj_set_style_text_font(o.sub, &hd_mono16, 0);
@@ -337,9 +340,9 @@ void ui_orb_no_link(void) {
     o.st = ST_ERROR;
     core(C_RED, false);
     lv_obj_set_style_radius(o.core, 14, 0);
-    say(o.main, "НЕТ СВЯЗИ С ПК", C_RED);
+    say(o.main, hd_str()->no_link, C_RED);
     lv_obj_set_style_text_font(o.main, &hd_mono20b, 0);
-    say(o.sub, "запусти мост на ПК", C_DIM);
+    say(o.sub, hd_str()->no_link_sub_orb, C_DIM);
     lv_obj_set_style_text_font(o.sub, &hd_mono16, 0);
 }
 

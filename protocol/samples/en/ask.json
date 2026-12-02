@@ -1,0 +1,49 @@
+{
+ "v": 1,
+ "state": "working",
+ "ctx": {
+  "used": 26736,
+  "max": 1048576,
+  "pct": 3
+ },
+ "task": "approval check",
+ "feed": [
+  {
+   "s": "run",
+   "tool": "Command",
+   "text": "osascript -e 'tell applicat…"
+  }
+ ],
+ "step": 1,
+ "elapsed": 3,
+ "text": "",
+ "last": "",
+ "title": "hermes-desk approval probe",
+ "sess": [
+  {
+   "t": "hermes-desk approva…",
+   "s": "working",
+   "a": "Command",
+   "n": 1,
+   "sel": true
+  }
+ ],
+ "theme": "orb",
+ "lang": "en",
+ "ask": {
+  "id": "685d026282a3424eaad4edad5327f728",
+  "kind": "approval",
+  "text": "osascript -e 'tell application \"Notes\" to quit saving no'",
+  "detail": "AppleScript can close or quit apps without saving, delete or move files, send keystrokes, or run shell comma…",
+  "choices": [
+   {
+    "k": "once",
+    "t": "Allow"
+   },
+   {
+    "k": "deny",
+    "t": "Deny"
+   }
+  ]
+ }
+}

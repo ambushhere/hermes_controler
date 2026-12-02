@@ -1,6 +1,6 @@
 #!/bin/sh
 # Рендер экранов прошивки без платы (нужен gcc; на Windows - через WSL). LVGL берётся из
-# firmware/managed_components (появляется после первой сборки idf.py). Кадры PPM -> /tmp/hd_screens,
+# firmware/managed_components (появляется после первой сборки idf.py). Кадры PPM -> /tmp/hd_screens/{ru,en},
 # PNG для README: firmware/host/render/to_png.py (см. его docstring).
 set -e
 cd "$(dirname "$0")"
@@ -16,5 +16,8 @@ if [ ! -f "$OBJ/.done" ]; then
 fi
 M=../../main
 gcc $CFLAGS -Wall -o /tmp/hd_render render_screens.c $M/ui.c $M/ui_orb.c $M/ui_list.c $M/ui_ask.c \
-    $M/ask_logic.c $M/proto.c $M/fonts/*.c "$OBJ"/*.o -lm
-/tmp/hd_render "$OUT" ../../../protocol/samples idle listening working speaking multi ctx_warn stopped error ask
+    $M/ask_logic.c $M/hd_strings.c $M/proto.c $M/fonts/*.c "$OBJ"/*.o -lm
+NAMES="idle listening working speaking multi ctx_warn stopped error ask"
+mkdir -p "$OUT/ru" "$OUT/en"
+/tmp/hd_render "$OUT/ru" ../../../protocol/samples $NAMES
+/tmp/hd_render "$OUT/en" ../../../protocol/samples/en $NAMES

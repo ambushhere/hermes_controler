@@ -4,6 +4,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "hd_strings.h"
+
 typedef enum { ST_IDLE, ST_LISTENING, ST_WORKING, ST_SPEAKING, ST_STOPPED, ST_ERROR } hd_state_t;
 typedef enum { TH_ORB, TH_LIST } hd_theme_t;          /* тема экрана; нет поля или незнакомая - орб */
 
@@ -63,6 +65,7 @@ typedef struct {
     hd_sess_t sess[HD_SESS_MAX];
     uint8_t sess_n;
     hd_theme_t theme;
+    hd_lang_t lang;    /* язык надписей; нет поля или незнакомый - LANG_RU (мосты до 0.6.0) */
     hd_ask_t ask;
 } hd_snapshot_t;
 

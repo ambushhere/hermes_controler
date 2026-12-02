@@ -9,8 +9,8 @@
 
 ## Команды
 - GitHub: https://github.com/ambushhere/hermes_controler (публичный, ветка `main`). Релизы с прошивкой: тег `vX.Y.Z`, ассеты `hermes_desk-merged.bin` (с 0x0), отдельные .bin, `SHA256SUMS.txt`; merged делается `esptool.py merge_bin` в том же Docker. Push только так: `git -c credential.helper= -c "credential.helper=!gh auth git-credential" push` - встроенный в Hermes git ставит `helper-selector` с окном и виснет.
-- Тесты моста: `.venv\Scripts\python.exe -m pytest` в `bridge/` (219 passed, 2 skipped). Не использовать `uv run` в `bridge/`: он создаёт venv на Python 3.13.
-- Хост-тесты прошивки: `wsl sh firmware/host/run_tests.sh` (195 проверок).
+- Тесты моста: `.venv\Scripts\python.exe -m pytest` в `bridge/` (261 passed, 2 skipped). Не использовать `uv run` в `bridge/`: он создаёт venv на Python 3.13.
+- Хост-тесты прошивки: `wsl sh firmware/host/run_tests.sh` (344 проверки).
 - Скриншоты экранов без платы: `wsl sh firmware/host/render/render.sh` (настоящие `ui_*.c` + LVGL из `managed_components`, кадры PPM в `/tmp/hd_screens`; первая сборка LVGL ~1,5 мин), затем `uv run --no-project --with pillow python firmware/host/render/to_png.py <ppm> docs/img/screens`. После правок UI перегенерировать картинки README.
 - Запуск моста: из `bridge/` `..\.venv\Scripts\python.exe -m hermes_desk.app -v --no-stop-phrase`. Автозапуск: `python -m hermes_desk.install` (только с согласия пользователя).
 - Сборка прошивки: Docker с ESP-IDF 5.4, **абсолютный** путь проекта в монтировании; полная сборка около 10 минут. Результат `firmware/build/hermes_desk.bin`.
@@ -69,6 +69,15 @@
 - `firmware/main/ui_ask.c` (вид), `ask_logic.c` (кнопки и «одно касание - один ответ», хост-тесты), `proto.c` (`ask`, `hd_format_choose`). Шить: `bridge\tools\flash.py` в фоне + человек жмёт RST; после прошивки переткнуть кабель; мост перезапускать через задачу планировщика `HermesDesk` (Stop/Start + убить процессы `-m hermes_desk.app`).
 - Живой тест на железе: попросить агента в чате Desktop выполнить `osascript -e 'tell application "Notes" to quit saving no'` (всегда спрашивает человека, на Windows безвреден), карточка - на плате. В `bridge.log` строки `approval … in …`, `device answered … 'once'|'deny'`, `approval.respond … -> resolved`; без `device answered` - ответили в Desktop.
 - Фокус моста (исправлено 2026-12-02): `session.active_list` отдаёт статусы `waiting` (ход ждёт ответа человека), `working`, `starting`, `idle`; `last_active` - конец последнего хода, не живая активность. Раньше «занятыми» считались только `working/running`, и пока ход ждал ответа, фокус уходил на простаивающую сессию с более свежим `last_active` и возвращался (заголовок мигал). Теперь `choose_session`: waiting > working/starting > idle, идущий фокус держится против другой идущей сессии; среди простаивающих - самая свежая. Проверено на плате.
+
+## Языки: английский и русский (2026-12-02, прошивка 0.6.0)
+- Мост: `hermes_desk/i18n.py` (все свои строки, `tr(lang, key)`), `humanize.ACTIONS[lang]`, `Reducer(lang)`, `AskBook.lang`, `Bridge(lang=)`/`set_lang`. Язык: `--lang` > `settings.json` (`lang`) > первый из «Предпочитаемых языков» Windows (реестр `HKCU\Control Panel\International\User Profile\Languages`; у пользователя интерфейс Windows en-US, но первым стоит ru - поэтому не `GetUserDefaultUILanguage`). У пользователя в settings.json явно `"lang": "ru"`.
+- Снимок несёт `lang` (`en`|`ru`, без поля - `ru`). Прошивка: `hd_strings.c/.h` (не `strings.h`: конфликт с системным `<strings.h>`), `hd_lang_set` в `ui_show`, язык в NVS (`hdesk/lang`, пишется только при смене); пусто - английский.
+- Голосовые фразы по языку: `stopword.PHRASES[lang]`, модели `install.MODELS` (`vosk-model-small-en-us-0.15` скачана в `%LOCALAPPDATA%\HermesDesk\models`). Английские фразы на синтезе edge-tts (Guy, Jenny, Ryan): 21/21. Склейка «hey hermes stop» в потоке сначала даёт wake (как и по-русски).
+- `install.hermes_home()`: HERMES_HOME > `%LOCALAPPDATA%\hermes` (если там config.yaml) > `~/.hermes`.
+- Образцы: `protocol/samples/en/` - те же экраны по-английски (тесты проверяют, что набор совпадает). Рендер: `render.sh` пишет `/tmp/hd_screens/{ru,en}`; README - английские картинки в `docs/img/screens/`, русские в `docs/img/screens/ru/`.
+- Исправлено попутно: однострочные метки LVGL с LONG_DOT/CLIP без высоты переносили текст на соседей (деталь шага, название сессии на карточке) - теперь `text()` задаёт высоту строки; подпись контекста в шапке «Диспетчера» обрезалась слева - `META_X 126`.
+- Проверено на плате: без сохранённого языка «NO LINK TO PC»; после моста ru переткнули - «НЕТ СВЯЗИ С ПК»; `--lang en` - обе темы по-английски, карточка ALLOW? и Deny с платы -> `deny` -> resolved.
 
 ## Что осталось
 1. Проверить «Эй, Гермес» вживую (мост запускает человек, ухо Hermes выключено, `/voice on`); записать живые фикстуры `stop_ru.wav`/`speech_ru.wav`.

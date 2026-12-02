@@ -504,6 +504,10 @@ bool hd_parse(const char *line, size_t len, hd_snapshot_t *out) {
                 char name[8];
                 if (!str(&c, name, sizeof name)) return false;
                 s.theme = !strcmp(name, "list") ? TH_LIST : TH_ORB;
+            } else if (!strcmp(key, "lang")) {
+                char name[8];
+                if (!str(&c, name, sizeof name)) return false;
+                s.lang = !strcmp(name, "en") ? LANG_EN : LANG_RU;
             } else if (!strcmp(key, "title")) {
                 if (!str(&c, s.title, sizeof s.title)) return false;
             } else if (!strcmp(key, "sess")) {
