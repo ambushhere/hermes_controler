@@ -8,6 +8,7 @@
 - `enclosure/` - корпус; `docs/superpowers/plans/` - планы этапов (USB-звук: `2026-12-01-usb-audio.md`).
 
 ## Команды
+- GitHub: https://github.com/ambushhere/hermes_controler (публичный, ветка `main`). Релизы с прошивкой: тег `vX.Y.Z`, ассеты `hermes_desk-merged.bin` (с 0x0), отдельные .bin, `SHA256SUMS.txt`; merged делается `esptool.py merge_bin` в том же Docker. Push только так: `git -c credential.helper= -c "credential.helper=!gh auth git-credential" push` - встроенный в Hermes git ставит `helper-selector` с окном и виснет.
 - Тесты моста: `.venv\Scripts\python.exe -m pytest` в `bridge/` (219 passed, 2 skipped). Не использовать `uv run` в `bridge/`: он создаёт venv на Python 3.13.
 - Хост-тесты прошивки: `wsl sh firmware/host/run_tests.sh` (195 проверок).
 - Запуск моста: из `bridge/` `..\.venv\Scripts\python.exe -m hermes_desk.app -v --no-stop-phrase`. Автозапуск: `python -m hermes_desk.install` (только с согласия пользователя).
