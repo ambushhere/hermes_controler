@@ -18,6 +18,30 @@ Hermes gateway (JSON-RPC/WebSocket) <-> bridge (Python, PC) <-> USB CDC, JSON li
 
 The on-device UI and most internal docs are in Russian.
 
+## Screens
+
+Two themes, switched by a swipe on the device. **Orb** (default) — one big state indicator:
+
+| Idle | Listening | Working | Speaking |
+|---|---|---|---|
+| <img src="docs/img/screens/idle-orb.png" width="200"> | <img src="docs/img/screens/listening-orb.png" width="200"> | <img src="docs/img/screens/working-orb.png" width="200"> | <img src="docs/img/screens/speaking-orb.png" width="200"> |
+
+**Dispatcher** — task, step feed with human-readable actions, context bar and all open sessions:
+
+| Working | Several sessions | Context almost full | Speaking |
+|---|---|---|---|
+| <img src="docs/img/screens/working-list.png" width="200"> | <img src="docs/img/screens/multi-list.png" width="200"> | <img src="docs/img/screens/ctx_warn-list.png" width="200"> | <img src="docs/img/screens/speaking-list.png" width="200"> |
+
+Approval card (over either theme), interrupted turn, Hermes not responding, bridge not running:
+
+| Approval | Stopped | Hermes down | No link to PC |
+|---|---|---|---|
+| <img src="docs/img/screens/ask-orb.png" width="200"> | <img src="docs/img/screens/stopped-orb.png" width="200"> | <img src="docs/img/screens/error-orb.png" width="200"> | <img src="docs/img/screens/no_link-orb.png" width="200"> |
+
+These are renders of the actual firmware UI code (`firmware/main/ui_*.c` + LVGL 9.6) on a PC, fed with the
+protocol samples from `protocol/samples/`: same code, fonts and 320×240 layout as on the device (not photos). Regenerate with
+`wsl sh firmware/host/render/render.sh`, then `firmware/host/render/to_png.py` (see its docstring).
+
 ## Status (firmware 0.5.0)
 
 | Feature | Status |
