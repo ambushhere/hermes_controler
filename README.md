@@ -1,104 +1,137 @@
 # Hermes Desk
 
-Настольный «мини-монитор» для Hermes Agent: показывает, что агент делает прямо сейчас, и расход контекста;
-служит USB-микрофоном и динамиком для голоса. Описание и решения — `docs/2026-11-10-hermes-desk-design.md`,
-план работ — `docs/superpowers/plans/2026-11-10-hermes-desk.md`.
+A small desk device for [Hermes Agent](https://hermes-agent.nousresearch.com) Desktop on Windows 11.
+An **M5Stack CoreS3 SE** shows what the agent is doing right now (task, steps, context use, open sessions),
+works as a USB headset (16 kHz mic + speaker) for Hermes voice, and lets you **approve or deny agent requests
+with a tap on the screen**.
 
-## Что готово и что проверено
-
-| Часть | Статус | Чем проверено |
-|---|---|---|
-| Протокол девайс ↔ мост | готов | `protocol/PROTOCOL.md`, 7 образцов экранов |
-| Мост на ПК (`bridge/`) | код готов | 105 тестов; подключение к живому шлюзу Hermes проверено (чтение сессий) |
-| Корпус (`enclosure/`) | модель готова | 23 теста геометрии; STL/STEP и картинки сборки в `docs/img/` |
-| Прошивка: разбор протокола и касания | готово | 81 проверка на компьютере под ASan/UBSan |
-| Прошивка: экраны LVGL, главный цикл (CDC + тач) | собирается (709 КБ, 54% свободно) | `idf.py build` в Docker; на плате не запускалась |
-| Прошивка: USB-звук (микрофон и динамик) | **не написана** | второй этап: UAC + CDC составное устройство, проверяется только на плате |
-| Ход агента на живой сессии | **не проверен** | в записи были только служебные события; нужен ход с инструментами |
-| `voice.record` / `session.interrupt` от моста | **не проверены** | проба на живой сессии не выполнялась |
-| Стоп-фраза «Гермес, стоп» на реальном голосе | **не проверена** | нужны две записи (см. ниже) |
-| Всё, что требует платы | ждёт покупки | звук, экран, посадка корпуса |
-
-## Покупки
-
-| Что | Кол-во | Примерно |
-|---|---|---|
-| M5Stack CoreS3 SE (K128-SE) | 1 | 40–50 € |
-| Кабель USB-C с данными, 1–1,5 м (лучше с угловым штекером со стороны девайса) | 1 | 5–10 € |
-| Самоклеящиеся ножки Ø8 мм | 4 | 2 € |
-| Саморезы 2,2×6,5 мм (запасной крепёж крышки) | 2 | 1 € |
-
-## Печать (в библиотеке)
-
-Файлы: `enclosure/out/` (после `python -m enclosure.build`). Принесите **STL**.
-
-1. **Сначала `gauge.stl`** — тонкая рамка-калибр, около 5 минут. Положите в неё модуль: он должен входить без усилия
-   и без люфта, отверстия микрофонов и окно экрана должны совпасть. Если нет — сообщите, какой зазор, поправлю
-   размеры, помеченные `MEASURE` в `enclosure/params.py`.
-2. `body.stl` — лицом вниз, как в файле. `cover.stl` — наружной стороной вниз, как в файле.
-3. PLA или PETG, сопло 0,4 мм, слой 0,2 мм, заполнение 20 %, **без поддержек**.
-
-Сверить штангенциркулем на живом модуле (на чертеже сняты по масштабу, ±0,3 мм): положение и размер экрана,
-положение микрофонов и USB-C на торцах, толщина модуля с выступами сзади.
-
-## Мост на ПК
-
-Нужен Python 3.11 (тот же, что у Hermes). Мост берёт код и пакеты Hermes только для чтения.
-
-```bash
-cd bridge
-python -m venv ..\.venv
-..\.venv\Scripts\pip install -e .[voice,dev]
-..\.venv\Scripts\python -m pytest
+```
+Hermes gateway (JSON-RPC/WebSocket) <-> bridge (Python, PC) <-> USB CDC, JSON lines <-> CoreS3 SE (ESP-IDF + LVGL)
 ```
 
-Проверка без девайса:
+- `bridge/` — Python bridge (`hermes_desk`). Attaches to Hermes sessions as a second viewer, turns gateway events
+  into screen snapshots for the board, and turns taps into gateway calls.
+- `firmware/` — ESP-IDF 5.4 firmware: LVGL screen (Cyrillic), touch, USB composite device (UAC2 audio + CDC serial).
+- `protocol/` — device <-> bridge protocol v1 (`PROTOCOL.md`) and sample snapshots.
+- `enclosure/` — parametric CadQuery enclosure (STL/STEP).
+- `docs/` — design notes and stage plans (`docs/superpowers/plans/`).
+
+The on-device UI and most internal docs are in Russian.
+
+## Status (firmware 0.5.0)
+
+| Feature | Status |
+|---|---|
+| Status screen: task, steps, context, session list; "Orb" and "Dispatcher" themes (swipe to switch) | works on hardware |
+| Link with the bridge; tap = talk, long press = stop | works on hardware |
+| USB speaker and microphone (UAC2 + CDC composite) | works on hardware |
+| "Answer ready" chime on the board speaker (same sound as Hermes Desktop) | works on hardware |
+| **Approvals from the device**: card on screen, Allow / Deny by tap, card clears when answered in Desktop | works on hardware |
+| Clarify questions with options on the card | implemented and unit-tested, not yet tried on hardware |
+| Russian wake phrase ("Эй, Гермес") via Vosk in the bridge | tested on synthesized speech only |
+| Speaker -> mic echo (AEC), enclosure fit | not verified |
+
+Tests: bridge — 219 passed, 2 skipped; firmware host tests — 195 checks (gcc + ASan/UBSan, no board needed).
+
+## Flash the firmware
+
+Prebuilt images are attached to each [GitHub release](../../releases). You need
+[esptool](https://docs.espressif.com/projects/esptool/) (`pip install esptool`).
+
+1. Put the board into the bootloader: **hold RST for 2–3 seconds** until the green LED blinks.
+   A new COM port appears (USB `303A:1001`).
+2. Flash the merged image:
+
+   ```bash
+   esptool --chip esp32s3 --port COMx --before no-reset --after no-reset write-flash 0x0 hermes_desk-merged.bin
+   ```
+
+   or the three separate images:
+
+   ```bash
+   esptool --chip esp32s3 --port COMx --before no-reset --after no-reset write-flash \
+     --flash-mode dio --flash-size 16MB --flash-freq 80m \
+     0x0 bootloader.bin 0x8000 partition-table.bin 0x10000 hermes_desk.bin
+   ```
+
+3. **Unplug and replug the USB cable** without pressing anything (otherwise the board stays in the bootloader).
+   The firmware enumerates as `303A:4001` (serial `HD0001`): a COM port plus "Hermes Desk" microphone and speakers.
+
+From a source checkout, `bridge\tools\flash.py` waits for the bootloader and flashes `firmware/build` for you.
+
+## Build the firmware
+
+Docker Desktop with ESP-IDF 5.4 (mount the project by **absolute** path):
 
 ```bash
-..\.venv\Scripts\python -m hermes_desk.app --print
-..\.venv\Scripts\python -m hermes_desk.app --simulate
+docker run --rm -v "C:/path/to/hermes_controler/firmware:/project" -w /project espressif/idf:release-v5.4 idf.py build
 ```
 
-Установка (настраивает Hermes, скачивает модель стоп-фразы ~45 МБ, добавляет автозапуск):
+Output: `firmware/build/hermes_desk.bin` plus `bootloader/` and `partition_table/`. A clean build takes ~10 minutes.
 
-```bash
-..\.venv\Scripts\python -m hermes_desk.install
-```
-
-Она сохраняет копию `~/.hermes/config.yaml` и ставит `wake_word.*` и русский голос. Откат:
-`python -m hermes_desk.install --uninstall`. Вручную один раз: Параметры Windows → Система → Звук →
-Микшер громкости → Hermes → устройство ввода и вывода «Hermes Desk».
-
-## Корпус
-
-```bash
-# CadQuery не загружается из длинных путей Windows, поэтому окружение лежит в коротком:
-uv venv --python 3.11 %LOCALAPPDATA%\HermesDesk\cad-venv
-uv pip install --python %LOCALAPPDATA%\HermesDesk\cad-venv\Scripts\python.exe cadquery pytest
-%LOCALAPPDATA%\HermesDesk\cad-venv\Scripts\python.exe -m pytest enclosure
-%LOCALAPPDATA%\HermesDesk\cad-venv\Scripts\python.exe -m enclosure.build
-```
-
-## Прошивка
-
-Логика (разбор протокола, жесты) проверяется без платы и без ESP-IDF — нужен только gcc (в Windows через WSL):
+Logic tests without a board or ESP-IDF (gcc; on Windows via WSL):
 
 ```bash
 wsl sh firmware/host/run_tests.sh
 ```
 
-Сборка под плату (нужен Docker Desktop):
+## Run the bridge
+
+Python 3.11 (same as Hermes). Hermes Agent must be installed and its gateway running (Hermes Desktop open).
 
 ```bash
-docker run --rm -v "%CD%/firmware:/project" -w /project espressif/idf:release-v5.4 bash -c "idf.py set-target esp32s3 && idf.py build"
+cd bridge
+py -3.11 -m venv ..\.venv
+..\.venv\Scripts\pip install -e .[voice,dev]
+..\.venv\Scripts\python -m pytest
+..\.venv\Scripts\python -m hermes_desk.app -v
 ```
 
-Прошивка заливается командой `idf.py -p COMx flash` в том же контейнере (USB-порт платы надо пробросить) или esptool с Windows.
+Without a device:
 
-## Риски (из описания устройства)
+```bash
+..\.venv\Scripts\python -m hermes_desk.app --print      # snapshots as JSON lines
+..\.venv\Scripts\python -m hermes_desk.app --simulate   # screen simulator
+```
 
-1. **«Эй, Гермес» по-русски** — встроенная модель обучена на английское «hey hermes». Проверьте значком уха в Hermes Desktop.
-2. **Голосовые события для второго зрителя** — неизвестно, видит ли мост `voice.*`; запасной путь — события `audio` от прошивки.
-3. **USB Audio + Serial одновременно** — подтверждается только на плате.
-4. **Эхо динамика в микрофон** — решение зависит от схемы платы; запасной путь — приглушать стоп-слушателя, пока говорит агент.
-5. **Размеры модуля** — сверить калибром до печати корпуса.
+Useful options: `--theme orb|list`, `--chime N` (0 = off), `--no-stop-phrase`.
+
+`python -m hermes_desk.install` sets up autostart (Task Scheduler task `HermesDesk`), downloads the Vosk model
+(~45 MB) and changes Hermes voice settings (it backs up `config.yaml`; `--uninstall` reverts). Read it before
+running. Then in Windows Settings -> System -> Sound -> Volume mixer, set Hermes input and output to "Hermes Desk".
+
+### Approvals on the device
+
+When the agent needs permission (e.g. for a dangerous command) or asks a clarifying question, the board chimes
+twice and shows a card over the current screen. A tap on a button answers through the gateway
+(`approval.respond` / `clarify.respond`); answering in Hermes Desktop instead clears the card. Swipes are ignored
+while a card is shown; a long press still means "stop". Protocol: `protocol/PROTOCOL.md`, section «Карточка запроса».
+
+## Hardware
+
+| Item | Qty |
+|---|---|
+| M5Stack CoreS3 SE (K128-SE) | 1 |
+| USB-C data cable, 1–1.5 m | 1 |
+| Self-adhesive feet, Ø8 mm | 4 |
+| Screws 2.2×6.5 mm (spare cover fixing) | 2 |
+
+Enclosure: `python -m enclosure.build` writes STL/STEP to `enclosure/out/`. Print `gauge.stl` first to check the
+fit, then `body.stl` and `cover.stl` (PLA/PETG, 0.2 mm layers, 20 % infill, no supports). CadQuery needs a short
+venv path on Windows:
+
+```bash
+uv venv --python 3.11 %LOCALAPPDATA%\HermesDesk\cad-venv
+uv pip install --python %LOCALAPPDATA%\HermesDesk\cad-venv\Scripts\python.exe cadquery pytest
+%LOCALAPPDATA%\HermesDesk\cad-venv\Scripts\python.exe -m enclosure.build
+```
+
+## Known limitations
+
+- Windows only (bridge paths, audio device names, Task Scheduler autostart).
+- Hermes' built-in wake word understands English "hey hermes" only; the Russian phrase is handled by the bridge,
+  and the Hermes Desktop "ear" must be off while the bridge records.
+- PortAudio in the Hermes gateway enumerates audio devices once at start: restart the gateway after plugging in or
+  reflashing the board.
+- On Windows, Hermes' terminal tool breaks when its wrapper script exceeds Git Bash's ~8 KB `-c` limit;
+  a fix is in `docs/hermes-patches/windows-bash-c-limit.patch`.
